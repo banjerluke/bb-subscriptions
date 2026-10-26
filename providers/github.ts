@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { Snapshot } from '../model';
-import { mapLimit, ProviderError, type Provider, type ProviderContext } from './types';
+import { ignoredAuthors, mapLimit, ProviderError, type Provider, type ProviderContext } from './types';
 const exec = promisify(execFile);
 
 const sharedFields = `
@@ -14,13 +14,13 @@ export const githubQuery = `query SubscriptionGitHubItem($owner: String!, $repo:
     ... on Issue {
       ${sharedFields}
       issueState: state
-      comments(last: 1) { totalCount nodes { updatedAt author { login } bodyText url } }
+      comments(last: 100) { totalCount nodes { updatedAt author { login } bodyText url } }
     }
     ... on PullRequest {
       ${sharedFields}
       state isDraft headRefOid reviewDecision
       assignees(first: 50) { nodes { login } }
-      comments(last: 1) { totalCount nodes { updatedAt author { login } } }
+      comments(last: 100) { totalCount nodes { updatedAt author { login } } }
       reviews(last: 1) { totalCount nodes { state submittedAt author { login } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     }
@@ -55,15 +55,19 @@ export function githubRepositoryFromRemote(remote: string | null): string {
 /** True when the input needs a default repository to resolve (bare `123` or `#123`). */
 export const isBareNumber = (raw: string) => /^#?[1-9]\d*$/.test(raw.trim());
 
-function toSnapshot(id: string, item: z.infer<typeof githubItemSchema>): Snapshot {
+export function toSnapshot(id: string, item: z.infer<typeof githubItemSchema>, ignored: string[] = []): Snapshot {
   const [repo, number] = id.split('#');
-  const comment = item.comments.nodes[0];
+  const isKept = (c: z.infer<typeof commentSchema>) => !ignored.includes(c.author?.login.toLowerCase() ?? '');
+  const { totalCount, nodes } = item.comments;
+  const kept = nodes.filter(isKept); const comment = kept.at(-1);
   const author = comment?.author?.login ?? 'unknown';
-  const comments = `${item.comments.totalCount}${comment ? ` (latest by ${author} at ${comment.updatedAt})` : ''}`;
+  // Ignored comments older than the last 100 can't be subtracted, so a longer thread goes uncounted rather than drift.
+  const count = ignored.length && totalCount > nodes.length ? '' : `${totalCount - (nodes.length - kept.length)}`;
+  const comments = [count, comment && `(latest by ${author} at ${comment.updatedAt})`].filter(Boolean).join(' ');
   const labels = item.labels.nodes.map(x => x.name).sort().join(', ');
-  const shared = { title: item.title, updatedAt: item.updatedAt };
+  const shared = { title: item.title, updatedAt: item.updatedAt, ...(ignored.length ? { ignored: ignored.join(', ') } : {}) };
   if (item.__typename === 'Issue') {
-    const latest = item.comments.nodes[0];
+    const latest = item.comments.nodes.filter(isKept).at(-1);
     return {
       ...shared, url: `https://github.com/${repo}/issues/${number}`, state: item.issueState.toLowerCase(),
       fields: { comments, labels },
@@ -86,12 +90,13 @@ function toSnapshot(id: string, item: z.infer<typeof githubItemSchema>): Snapsho
   };
 }
 
-async function fetchOne(id: string, { signal }: ProviderContext): Promise<Snapshot> {
+async function fetchOne(id: string, { config, signal }: ProviderContext): Promise<Snapshot> {
   const [repo, number] = id.split('#'); const [owner, name] = repo.split('/');
   const args = ['api', '--hostname', 'github.com', 'graphql', '-f', `query=${githubQuery}`, '-f', `owner=${owner}`, '-f', `repo=${name}`, '-F', `number=${number}`];
   let raw: unknown;
   try {
-    const { stdout } = await exec('gh', args, { signal, timeout: 20_000, maxBuffer: 2_000_000 });
+    // Room for an issue's last 100 comments, whose bodies can reach 64 KB each.
+    const { stdout } = await exec('gh', args, { signal, timeout: 20_000, maxBuffer: 32_000_000 });
     raw = JSON.parse(stdout);
   } catch (cause) {
     if (signal.aborted) throw cause;
@@ -102,11 +107,11 @@ async function fetchOne(id: string, { signal }: ProviderContext): Promise<Snapsh
   const parsed = envelope.parse(raw);
   const item = parsed.data?.repository?.issueOrPullRequest;
   if (parsed.errors?.length || !item) throw new ProviderError('GitHub query failed; check issue or pull request access and gh authentication.');
-  return toSnapshot(id, item);
+  return toSnapshot(id, item, ignoredAuthors(config));
 }
 
 export const github: Provider = {
-  id: 'github', label: 'GitHub issue or pull request', example: 'owner/repo#123',
+  id: 'github', label: 'GitHub issue or pull request', example: 'owner/repo#123', commentField: 'comments',
   settings: {
     githubRepository: { type: 'string', label: 'Default GitHub repository (owner/repo)', description: 'Enables bare GitHub issue and pull request numbers outside a project thread. Project threads infer this from their git remote.', default: '' },
   },
