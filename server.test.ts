@@ -244,6 +244,21 @@ describe('hover cards', () => {
     await h.harness.behavior.callRpc('linearIssue', { id: 'SM-1827', threadId: null });
     expect(fetchBatch).toHaveBeenCalledTimes(4);
   });
+  it('answers from a followed issue the watcher checked within two minutes, and looks up older or failed ones', async () => {
+    const h = host();
+    let now = 1_000_000; vi.spyOn(Date, 'now').mockImplementation(() => now);
+    await h.harness.behavior.callRpc('subscribe', { threadId: 't1', platform: 'linear', ids: ['SM-5', 'SM-6'] });
+    const watched = { ...issue, title: 'From the watcher' };
+    db(h).prepare("UPDATE subscriptions SET snapshot=?, checked=? WHERE id='SM-5'").run(JSON.stringify(watched), now - 60_000);
+    db(h).prepare("UPDATE subscriptions SET snapshot=?, checked=?, error='Linear API unreachable' WHERE id='SM-6'").run(JSON.stringify(watched), now);
+    resolveAll(issue);
+    expect(await h.harness.behavior.callRpc('linearIssue', { id: 'SM-5', threadId: 't2' })).toEqual({ id: 'SM-5', snapshot: watched, error: null, following: false });
+    expect(fetchBatch).not.toHaveBeenCalled();
+    expect(await h.harness.behavior.callRpc('linearIssue', { id: 'SM-6', threadId: null })).toMatchObject({ snapshot: issue });
+    now += 61_000;
+    expect(await h.harness.behavior.callRpc('linearIssue', { id: 'SM-5', threadId: null })).toMatchObject({ snapshot: issue });
+    expect(fetchBatch).toHaveBeenCalledTimes(2);
+  });
   it('stops looking issues up once Linear pauses, so hovering cannot spend a rate-limited budget', async () => {
     const h = host();
     vi.mocked(fetchBatch).mockResolvedValue({ items: new Map([['SM-1', new ProviderError('Linear rate limit reached')]]), pause: new ProviderError('Linear rate limit reached', 900_000, true) });

@@ -151,10 +151,15 @@ export default function plugin(bb: BbPluginApi) {
       return { keys: await teams.get('teams', async () => fetchTeamKeys(await settings.get() as ProviderConfig, lookupSignal())) };
     } catch { return { keys: [] }; }
   }
-  /** One issue for a hover card: shares the watcher's Linear pause, so hovering never spends a rate-limited budget. */
+  /**
+   * One issue for a hover card. A followed issue the watcher checked within the cache lifetime costs no request;
+   * otherwise it shares the watcher's Linear pause, so hovering never spends a rate-limited budget.
+   */
   async function linearIssue(input: z.infer<typeof issueInput>) {
     const id = provider('linear').canonical(input.id, { config: {} });
     const following = input.threadId !== null && !!db.prepare('SELECT 1 FROM subscriptions WHERE thread=? AND platform=? AND id=?').get(input.threadId, 'linear', id);
+    const watched = db.prepare("SELECT snapshot FROM subscriptions WHERE platform='linear' AND id=? AND snapshot IS NOT NULL AND error IS NULL AND checked >= ? ORDER BY checked DESC LIMIT 1").get(id, Date.now() - HOVER_TTL_MS) as Pick<Row, 'snapshot'> | undefined;
+    if (watched?.snapshot) return { id, snapshot: snapshotSchema.parse(JSON.parse(watched.snapshot)), error: null, following };
     try {
       const snapshot = await issues.get(id, async () => {
         const pause = paused.get('linear');
