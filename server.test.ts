@@ -225,3 +225,30 @@ it('uses public SDK imports only', async () => {
   const result = await experimental_scanPublicSdkOnly(process.cwd(), { allow: [/^react$/, /^vitest$/, /^@testing-library\/react$/, /^@radix-ui\/react-popover$/] });
   expect(result.violations).toEqual([]); expect(result.privateDependencies).toEqual([]);
 });
+
+describe('hover cards', () => {
+  const issue: Snapshot = { title: 'Count-in drift', url: 'https://linear.app/sm/issue/SM-1827/x', state: 'In Progress', updatedAt: '2026-01-01', fields: { labels: 'Bug' } };
+  it('reuses a Linear lookup for two minutes, never caches failures, and reports whether the thread follows the issue', async () => {
+    const h = host();
+    let now = 1_000_000; vi.spyOn(Date, 'now').mockImplementation(() => now);
+    vi.mocked(fetchBatch).mockResolvedValueOnce({ items: new Map([['SM-2', new ProviderError('Linear issue not found')]]) });
+    expect(await h.harness.behavior.callRpc('linearIssue', { id: 'sm-2', threadId: null })).toEqual({ id: 'SM-2', snapshot: null, error: 'Linear issue not found', following: false });
+    resolveAll(issue);
+    await h.harness.behavior.callRpc('subscribe', { threadId: 't1', platform: 'linear', ids: ['SM-1827'] });
+    expect(await h.harness.behavior.callRpc('linearIssue', { id: 'SM-1827', threadId: 't1' })).toEqual({ id: 'SM-1827', snapshot: issue, error: null, following: true });
+    now += 119_000;
+    expect(await h.harness.behavior.callRpc('linearIssue', { id: 'SM-1827', threadId: 't2' })).toMatchObject({ snapshot: issue, following: false });
+    expect(await h.harness.behavior.callRpc('linearIssue', { id: 'SM-2', threadId: null })).toMatchObject({ snapshot: issue });
+    expect(fetchBatch).toHaveBeenCalledTimes(3);
+    now += 2_000;
+    await h.harness.behavior.callRpc('linearIssue', { id: 'SM-1827', threadId: null });
+    expect(fetchBatch).toHaveBeenCalledTimes(4);
+  });
+  it('stops looking issues up once Linear pauses, so hovering cannot spend a rate-limited budget', async () => {
+    const h = host();
+    vi.mocked(fetchBatch).mockResolvedValue({ items: new Map([['SM-1', new ProviderError('Linear rate limit reached')]]), pause: new ProviderError('Linear rate limit reached', 900_000, true) });
+    await h.harness.behavior.callRpc('linearIssue', { id: 'SM-1', threadId: null });
+    expect(await h.harness.behavior.callRpc('linearIssue', { id: 'SM-3', threadId: null })).toMatchObject({ error: 'Linear rate limit reached' });
+    expect(fetchBatch).toHaveBeenCalledTimes(1);
+  });
+});

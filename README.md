@@ -14,6 +14,10 @@ bb subscriptions list --json
 
 Agents can use the `thread_subscriptions` tool, with `action`, `platform`, and `ids`. This makes requests such as “subscribe linear ENG-123 ENG-124” work through the agent. The generated bb command help also exposes the CLI. The plugin adds no management panel: just a small “N following” count in the thread heading, with current states or errors on hover. The count is hidden when empty.
 
+### Linear hover cards
+
+With a Linear key set, issue IDs such as `SM-1827` get a dotted underline anywhere in bb: thread messages, titles and the sidebar. Hovering one with a mouse shows its title, state, labels, assignee, priority and last update. Inside a thread, the card also has a **Follow** button that subscribes the thread to the issue. Only prefixes of teams the key can see are matched, so text such as `UTF-8` is left alone; typed text in the composer is never matched. Lookups are cached for two minutes and stop while Linear checks are paused for a rate limit. Touch devices get no cards.
+
 ## Why a plugin?
 
 `gh` and the Linear API already provide the reads. The missing part is a durable watcher that remains active after an agent turn and delivers a message into that same thread. This plugin supplies that lifecycle, subscription storage, retry behavior, thread deletion cleanup, and a small count.
@@ -84,7 +88,7 @@ SUBSCRIPTIONS_LIVE=1 LINEAR_API_KEY=lin_api_… npm test -- providers.live.test.
 
 If every server test fails with "Could not locate the bindings file", `npm ci` did not fetch a `better-sqlite3` binary for your Node version. Run `npx prebuild-install` inside `node_modules/better-sqlite3` (or `npm rebuild better-sqlite3`) once.
 
-Tests cover bulk/scoped commands, normalization, silent baselines, change delivery, failed-send retry, unsubscribe races, batched lookups, provider pauses, Linear request shape and rate-limit handling, ignored comment authors, routine changes, archived/deleted threads, reload persistence, backoff, public SDK imports, and the heading count. The opt-in live tests read one PR authored by the current GitHub account and one accessible Linear issue; they change neither provider nor thread state.
+Tests cover bulk/scoped commands, normalization, silent baselines, change delivery, failed-send retry, unsubscribe races, batched lookups, provider pauses, Linear request shape and rate-limit handling, ignored comment authors, routine changes, archived/deleted threads, reload persistence, backoff, public SDK imports, the heading count, and hover-card caching, pausing and ID matching. The opt-in live tests read one PR authored by the current GitHub account and one accessible Linear issue; they change neither provider nor thread state.
 
 ### Adding a service
 

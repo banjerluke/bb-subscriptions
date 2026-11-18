@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { batchQuery, linear, LINEAR_ENDPOINT, resetDelay, toSnapshot } from './linear';
+import { batchQuery, fetchTeamKeys, linear, LINEAR_ENDPOINT, resetDelay, toSnapshot } from './linear';
 import { ProviderError } from './types';
 import { fetchBatch } from './index';
 const issue = (n: number) => ({ title: `Issue ${n}`, url: `https://linear.app/acme/issue/ENG-${n}/x`, updatedAt: '2026-01-01', state: { name: 'Todo' }, assignee: null, priority: 2, labels: { nodes: [] }, comments: { nodes: [] } });
@@ -57,5 +57,14 @@ describe('linear provider', () => {
     expect(batchQuery(['A-1', 'B-2']).aliases).toEqual(['i0', 'i1']);
     expect(resetDelay(new Headers(), 0)).toBeNull();
     expect(resetDelay(new Headers({ 'x-ratelimit-requests-reset': '100000' }), 50_000)).toBe(60_000);
+  });
+  it('lists team keys for hover cards, dropping malformed ones, and skips the network without a key', async () => {
+    const fetchMock = vi.fn(async () => reply({ data: { teams: { nodes: [{ key: 'SM' }, { key: 'ENG2' }, { key: 'x|y' }] } } }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await fetchTeamKeys({ linearApiKey: '' }, new AbortController().signal)).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await fetchTeamKeys({ linearApiKey: 'lin_api_test' }, new AbortController().signal)).toEqual(['SM', 'ENG2']);
+    vi.stubGlobal('fetch', vi.fn(async () => reply({ errors: [{ message: 'no' }] }, { status: 401 })));
+    await expect(fetchTeamKeys({ linearApiKey: 'lin_api_test' }, new AbortController().signal)).rejects.toBeInstanceOf(ProviderError);
   });
 });

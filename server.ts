@@ -3,15 +3,38 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk';
 import { z } from 'zod';
 import { compose, describe, snapshotSchema, subscriptionSchema, type CompareRules, type Snapshot } from './model';
-import { fetchBatch, githubRepositoryFromRemote, isBareNumber, platformSchema, provider, providers, providerSettings, ProviderError, type ProviderConfig } from './providers';
+import { fetchBatch, fetchTeamKeys, githubRepositoryFromRemote, isBareNumber, platformSchema, provider, providers, providerSettings, ProviderError, type ProviderConfig } from './providers';
 
 const scope = z.object({ threadId: z.string().min(1).max(200) });
 const mutation = scope.extend({ platform: platformSchema, ids: z.array(z.string().min(1).max(1000)).min(1).max(50) });
+const issueInput = z.object({ id: z.string().min(1).max(100), threadId: z.string().min(1).max(200).nullable() });
 export const rpcContract = defineRpcContract({
   list: { input: scope, output: z.object({ subscriptions: z.array(subscriptionSchema), intervalSeconds: z.number() }) },
   subscribe: { input: mutation, output: z.object({ ids: z.array(z.string()) }) },
   unsubscribe: { input: mutation, output: z.object({ ids: z.array(z.string()) }) },
+  linearTeamKeys: { input: z.object({}), output: z.object({ keys: z.array(z.string()) }) },
+  linearIssue: { input: issueInput, output: z.object({ id: z.string(), snapshot: snapshotSchema.nullable(), error: z.string().nullable(), following: z.boolean() }) },
 });
+/** How long hover cards reuse a Linear lookup. */
+export const HOVER_TTL_MS = 120_000;
+
+/** Promise cache with a fixed lifetime; rejected loads are dropped so the next call retries. */
+function ttlCache<T>(ttlMs: number, max: number) {
+  const entries = new Map<string, { at: number; value: Promise<T> }>();
+  return {
+    get(key: string, load: () => Promise<T>): Promise<T> {
+      const hit = entries.get(key);
+      if (hit && Date.now() - hit.at < ttlMs) return hit.value;
+      entries.delete(key);
+      const value = load();
+      entries.set(key, { at: Date.now(), value });
+      value.catch(() => { if (entries.get(key)?.value === value) entries.delete(key); });
+      while (entries.size > max) entries.delete(entries.keys().next().value!);
+      return value;
+    },
+    clear: () => entries.clear(),
+  };
+}
 type Pending = { thread: string; baselines: string; flush_at: number; dirty: number; queued_id: string | null; queued_updated: number | null };
 type Row = { thread: string; platform: string; id: string; snapshot: string | null; error: string | null; checked: number | null; due: number; failures: number; generation: string };
 const MAX_PER_THREAD = 100;
@@ -65,7 +88,7 @@ export default function plugin(bb: BbPluginApi) {
       changed(input.threadId); return { ids };
     });
   }
-  bb.rpc.register(rpcContract, { list, subscribe: input => mutate(input, true), unsubscribe: input => mutate(input, false) });
+  bb.rpc.register(rpcContract, { list, subscribe: input => mutate(input, true), unsubscribe: input => mutate(input, false), linearTeamKeys, linearIssue });
 
   const usage = [
     `bb subscriptions (subscribe|unsubscribe) (${platforms}) <id> [id…] [--thread <id>] [--json]`,
@@ -116,9 +139,37 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on('message.cancelled', consumed);
   // A settings change (new key, new interval) re-checks everything and lifts any provider pause.
   const paused = new Map<string, { until: number; message: string }>();
-  settings.onChange(() => { paused.clear(); db.prepare('UPDATE subscriptions SET due=0, failures=0').run(); });
+  const issues = ttlCache<Snapshot>(HOVER_TTL_MS, 500);
+  const teams = ttlCache<string[]>(HOVER_TTL_MS, 1);
+  settings.onChange(() => { paused.clear(); issues.clear(); teams.clear(); db.prepare('UPDATE subscriptions SET due=0, failures=0').run(); });
   const lifecycle = new AbortController();
   bb.onDispose(async () => { lifecycle.abort(); await lock; });
+  const lookupSignal = () => AbortSignal.any([lifecycle.signal, AbortSignal.timeout(10_000)]);
+
+  async function linearTeamKeys() {
+    try {
+      return { keys: await teams.get('teams', async () => fetchTeamKeys(await settings.get() as ProviderConfig, lookupSignal())) };
+    } catch { return { keys: [] }; }
+  }
+  /** One issue for a hover card: shares the watcher's Linear pause, so hovering never spends a rate-limited budget. */
+  async function linearIssue(input: z.infer<typeof issueInput>) {
+    const id = provider('linear').canonical(input.id, { config: {} });
+    const following = input.threadId !== null && !!db.prepare('SELECT 1 FROM subscriptions WHERE thread=? AND platform=? AND id=?').get(input.threadId, 'linear', id);
+    try {
+      const snapshot = await issues.get(id, async () => {
+        const pause = paused.get('linear');
+        if (pause && pause.until > Date.now()) throw new ProviderError(pause.message);
+        const result = await fetchBatch('linear', [id], { config: await settings.get() as ProviderConfig, signal: lookupSignal() });
+        if (result.pause) paused.set('linear', { until: Date.now() + result.pause.retryMs, message: result.pause.message });
+        const outcome = result.items.get(id) ?? new ProviderError('Linear returned no result for this issue.');
+        if (outcome instanceof ProviderError) throw outcome;
+        return snapshotSchema.parse(outcome);
+      });
+      return { id, snapshot, error: null, following };
+    } catch (cause) {
+      return { id, snapshot: null, error: cause instanceof ProviderError ? cause.message : 'Linear lookup failed.', following };
+    }
+  }
 
   async function poll(signal: AbortSignal) {
     const config = await settings.get() as ProviderConfig;
