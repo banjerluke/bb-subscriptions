@@ -5,6 +5,7 @@ import { ProviderError, type FetchResult, type Provider, type ProviderContext } 
 export { ProviderError } from './types';
 export type { Provider, ProviderConfig, ProviderContext, FetchResult, BatchResult } from './types';
 export { githubRepositoryFromRemote, isBareNumber } from './github';
+export { fetchTeamKeys } from './linear';
 
 /** Adding a service: implement `Provider` in its own file and list it here. */
 export const providers: readonly Provider[] = [github, linear];

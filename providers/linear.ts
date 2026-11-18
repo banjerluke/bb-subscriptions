@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Snapshot } from '../model';
-import { ignoredAuthors, ProviderError, type BatchResult, type FetchResult, type Provider, type ProviderContext } from './types';
+import { ignoredAuthors, ProviderError, type BatchResult, type FetchResult, type Provider, type ProviderConfig, type ProviderContext } from './types';
 
 export const LINEAR_ENDPOINT = 'https://api.linear.app/graphql';
 /** Stop issuing requests when fewer than this many remain in the hourly window. */
@@ -82,6 +82,19 @@ async function fetchChunk(ids: string[], key: string, ignored: string[], signal:
   return pause ? { items: results, pause } : { items: results };
 }
 
+const teamsSchema = z.object({ data: z.object({ teams: z.object({ nodes: z.array(z.object({ key: z.string() })) }) }) });
+const apiKey = (config: ProviderConfig) => typeof config.linearApiKey === 'string' ? config.linearApiKey.trim() : '';
+
+/** Keys of the teams the API key can see (`ENG`, `SM`), so hover cards only match real issue prefixes. Empty when no key is set. */
+export async function fetchTeamKeys(config: ProviderConfig, signal: AbortSignal): Promise<string[]> {
+  const key = apiKey(config);
+  if (!key) return [];
+  const response = await fetch(LINEAR_ENDPOINT, { method: 'POST', signal, headers: { 'content-type': 'application/json', authorization: key }, body: JSON.stringify({ query: 'query HoverTeams { teams(first: 250) { nodes { key } } }' }) });
+  const parsed = teamsSchema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success) throw new ProviderError(`Linear teams lookup failed (${response.status}).`);
+  return parsed.data.data.teams.nodes.map(team => team.key).filter(key => /^[A-Z][A-Z0-9]*$/.test(key));
+}
+
 export const linear: Provider = {
   id: 'linear', label: 'Linear issue', example: 'ENG-123', commentField: 'latest comment',
   settings: {
@@ -95,7 +108,7 @@ export const linear: Provider = {
     return id.toUpperCase();
   },
   async fetch(ids, { config, signal }: ProviderContext) {
-    const key = typeof config.linearApiKey === 'string' ? config.linearApiKey.trim() : '';
+    const key = apiKey(config);
     if (!key) throw new ProviderError('Linear API key not set. Run: bb plugin config subscriptions set linearApiKey <read-only key>', 3600_000, true);
     const items: BatchResult = new Map(); let pause: ProviderError | undefined;
     for (let i = 0; i < ids.length; i += CHUNK) {

@@ -3,6 +3,7 @@ import * as Popover from '@radix-ui/react-popover';
 import { definePluginApp, useRealtime, useRealtimeConnectionState, useRpc } from '@get-bb/plugin-sdk/app';
 import type { rpcContract } from './server';
 import type { Subscription } from './model';
+import { LinearHoverCards } from './hover-cards';
 function subscriptionUrl(item: Subscription): string | undefined {
   const url = item.snapshot?.url ?? (item.platform === 'github'
     ? `https://github.com/${item.id.replace('#', '/issues/')}` : undefined);
@@ -88,4 +89,5 @@ function SubscriptionCount({ threadId }: { threadId: string }) {
 }
 export default definePluginApp(app => {
   app.slots.experimental_threadHeaderAction({ id: 'subscriptions', title: 'Subscriptions', component: SubscriptionCount });
+  app.slots.experimental_appOverlay({ id: 'linear-hover-cards', component: LinearHoverCards });
 });
