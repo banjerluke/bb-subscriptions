@@ -16,7 +16,7 @@ Agents can use the `thread_subscriptions` tool, with `action`, `platform`, and `
 
 ### Linear hover cards
 
-With a Linear key set, issue IDs such as `SM-1827` get a dotted underline anywhere in bb: thread messages, titles and the sidebar. Hovering one with a mouse shows its title, state, labels, assignee, priority and last update. Inside a thread, the card also has a **Follow** button that subscribes the thread to the issue. Only prefixes of teams the key can see are matched, so text such as `UTF-8` is left alone; typed text in the composer is never matched. Lookups are cached for two minutes and stop while Linear checks are paused for a rate limit. Touch devices get no cards.
+With a Linear key set, issue IDs such as `SM-1827` get a dotted underline anywhere in bb: thread messages, titles and the sidebar. Hovering one with a mouse shows its title, state, labels, assignee, priority and last update, and clicking it opens the issue in Linear. Inside a thread, the card also has a **Follow** button that subscribes the thread to the issue. Only prefixes of teams the key can see are matched, so text such as `UTF-8` is left alone; typed text in the composer is never matched. The lookup starts as soon as the pointer reaches an ID, during the card's short open delay. Issues a thread follows reuse the watcher's latest check; other lookups are cached for two minutes and stop while Linear checks are paused for a rate limit. Touch devices get no cards.
 
 ## Why a plugin?
 

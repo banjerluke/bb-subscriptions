@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useRealtimeConnectionState, useRpc } from '@get-bb/plugin-sdk/app';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useBbNavigate, useRealtimeConnectionState, useRpc } from '@get-bb/plugin-sdk/app';
 import type { rpcContract } from './server';
 import type { Snapshot } from './model';
 
@@ -9,11 +9,15 @@ const CLOSE_DELAY_MS = 250;
 const RESCAN_DELAY_MS = 300;
 const TEAM_REFRESH_MS = 10 * 60_000;
 const CARD_ATTRIBUTE = 'data-linear-hover-card';
+const TARGET_ATTRIBUTE = 'data-linear-issue-target';
 /** Text the user is typing, or that is not prose, never gets a card. */
 const SKIP = `textarea, input, [contenteditable=""], [contenteditable="true"], script, style, [${CARD_ATTRIBUTE}]`;
 
-interface Hit { id: string; rect: DOMRect; threadId: string | null }
+interface Hit { id: string; rect: DOMRect; threadId: string | null; target: Element }
 type IssueResult = { id: string; snapshot: Snapshot | null; error: string | null; following: boolean };
+type Shown = Hit & { request: Promise<IssueResult> };
+const KNOWN_LIMIT = 200;
+const keyOf = (hit: Hit) => `${hit.id}:${hit.threadId}`;
 
 /** Matches `SM-1827` for the given team keys, but not inside longer words such as `XSM-1` or `SM-12a`. */
 export function issuePattern(keys: string[]): RegExp | null {
@@ -64,7 +68,7 @@ export function hitTest(x: number, y: number, found: readonly IssueMatch[]): Hit
     if (!rect) continue;
     const inThread = node.parentElement?.closest('[data-thread-window]');
     const threadId = inThread ? /\/threads\/([^/?#]+)/.exec(location.pathname)?.[1] ?? null : null;
-    return { id, rect, threadId: threadId ? decodeURIComponent(threadId) : null };
+    return { id, rect, threadId: threadId ? decodeURIComponent(threadId) : null, target: top };
   }
   return null;
 }
@@ -91,8 +95,8 @@ function useIssueRanges(pattern: RegExp | null) {
     if (!pattern) return;
     const registry = typeof Highlight === 'function' ? CSS.highlights : undefined;
     const style = document.createElement('style');
-    style.textContent = `::highlight(${HIGHLIGHT}) { text-decoration: underline dotted; text-decoration-thickness: 1px; text-underline-offset: 3px; }`;
-    if (registry) document.head.append(style);
+    style.textContent = `::highlight(${HIGHLIGHT}) { text-decoration: underline dotted; text-decoration-thickness: 1px; text-underline-offset: 3px; } [${TARGET_ATTRIBUTE}] { cursor: pointer !important; }`;
+    document.head.append(style);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const scan = () => {
       timer = undefined;
@@ -115,10 +119,26 @@ function useIssueRanges(pattern: RegExp | null) {
 export function LinearHoverCards() {
   const pattern = useTeamPattern();
   const found = useIssueRanges(pattern);
-  const [shown, setShown] = useState<Hit | null>(null);
-  const shownRef = useRef<Hit | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
+  const shownRef = useRef<Shown | null>(null);
   shownRef.current = shown;
   const overCard = useRef(false);
+  const rpc = useRpc<typeof rpcContract>();
+  const known = useRef(new Map<string, IssueResult>());
+  const remember = useCallback((key: string, result: IssueResult) => {
+    known.current.delete(key);
+    if (!result.snapshot) return;
+    known.current.set(key, result);
+    if (known.current.size > KNOWN_LIMIT) known.current.delete(known.current.keys().next().value!);
+  }, []);
+  /** Starts as soon as the pointer lands on an ID, so the lookup runs during the open delay rather than after it. */
+  const lookup = useCallback((hit: Hit): Promise<IssueResult> => rpc.call('linearIssue', { id: hit.id, threadId: hit.threadId }).then(
+    result => result,
+    cause => ({ id: hit.id, snapshot: null, error: cause instanceof Error ? cause.message : 'Linear lookup failed.', following: false }),
+  ).then(result => { remember(keyOf(hit), result); return result; }), [rpc, remember]);
+  const navigate = useBbNavigate();
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
 
   useEffect(() => {
     if (!pattern) return;
@@ -127,17 +147,30 @@ export function LinearHoverCards() {
     let openTimer: ReturnType<typeof setTimeout> | undefined;
     let closeTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingId: string | null = null;
+    let pointed: Element | null = null;
+    /** The ID's text keeps its own cursor, so the element drawn over it shows the pointer while the mouse is on the ID. */
+    const pointAt = (target: Element | null) => {
+      if (pointed === target) return;
+      pointed?.removeAttribute(TARGET_ATTRIBUTE);
+      target?.setAttribute(TARGET_ATTRIBUTE, '');
+      pointed = target;
+    };
     const cancelOpen = () => { clearTimeout(openTimer); openTimer = undefined; pendingId = null; };
     const cancelClose = () => { clearTimeout(closeTimer); closeTimer = undefined; };
     const close = () => { cancelOpen(); cancelClose(); setShown(null); };
     const check = () => {
       frame = 0;
-      if (overCard.current) { cancelOpen(); cancelClose(); return; }
+      if (overCard.current) { pointAt(null); cancelOpen(); cancelClose(); return; }
       const hit = hitTest(point.x, point.y, found.current);
+      pointAt(hit?.target ?? null);
       const current = shownRef.current;
       if (hit && current && hit.id === current.id && hit.rect.top === current.rect.top && hit.rect.left === current.rect.left) { cancelOpen(); cancelClose(); return; }
       if (hit) {
-        if (pendingId !== hit.id) { cancelOpen(); pendingId = hit.id; openTimer = setTimeout(() => { pendingId = null; cancelClose(); setShown(hit); }, OPEN_DELAY_MS); }
+        if (pendingId !== hit.id) {
+          cancelOpen(); pendingId = hit.id;
+          const request = lookup(hit);
+          openTimer = setTimeout(() => { pendingId = null; cancelClose(); setShown({ ...hit, request }); }, OPEN_DELAY_MS);
+        }
         return;
       }
       cancelOpen();
@@ -151,23 +184,37 @@ export function LinearHoverCards() {
     const onScroll = (event: Event) => { if (!(event.target instanceof Element && event.target.closest(`[${CARD_ATTRIBUTE}]`))) close(); };
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
     const onDown = (event: PointerEvent) => { if (!(event.target instanceof Element && event.target.closest(`[${CARD_ATTRIBUTE}]`))) close(); };
+    /** A plain click on an ID opens the issue in place of whatever the text sits in, such as a sidebar row's link. */
+    const onClick = (event: MouseEvent) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || window.getSelection()?.isCollapsed === false) return;
+      const hit = hitTest(event.clientX, event.clientY, found.current);
+      if (!hit) return;
+      event.preventDefault(); event.stopPropagation();
+      close();
+      const url = known.current.get(keyOf(hit))?.snapshot?.url;
+      if (url) navigateRef.current.openUrl(url);
+      else void lookup(hit).then(result => { if (result.snapshot) navigateRef.current.openUrl(result.snapshot.url); });
+    };
     document.addEventListener('pointermove', onMove, { passive: true });
     document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('click', onClick, true);
     document.addEventListener('scroll', onScroll, true);
     document.addEventListener('keydown', onKey);
     window.addEventListener('blur', close);
     return () => {
-      cancelAnimationFrame(frame); cancelOpen(); cancelClose(); setShown(null);
+      cancelAnimationFrame(frame); cancelOpen(); cancelClose(); setShown(null); pointAt(null);
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('click', onClick, true);
       document.removeEventListener('scroll', onScroll, true);
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('blur', close);
     };
-  }, [pattern]);
+  }, [pattern, lookup]);
 
   if (!shown) return null;
-  return <IssueCard key={`${shown.id}:${shown.threadId}`} hit={shown} onHover={inside => { overCard.current = inside; }} />;
+  const key = keyOf(shown);
+  return <IssueCard key={key} hit={shown} request={shown.request} initial={known.current.get(key) ?? null} onResult={result => remember(key, result)} onHover={inside => { overCard.current = inside; }} onOpen={url => navigate.openUrl(url)} />;
 }
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
@@ -180,22 +227,22 @@ function ago(iso: string, now = Date.now()) {
   return 'just now';
 }
 
-function IssueCard({ hit, onHover }: { hit: Hit; onHover: (inside: boolean) => void }) {
+interface IssueCardProps { hit: Hit; request: Promise<IssueResult>; initial: IssueResult | null; onResult: (result: IssueResult) => void; onHover: (inside: boolean) => void; onOpen: (url: string) => void }
+
+/** Shows the last known result at once, then whatever the lookup started on hover returns. */
+function IssueCard({ hit, request, initial, onResult, onHover, onOpen }: IssueCardProps) {
   const rpc = useRpc<typeof rpcContract>();
   const card = useRef<HTMLDivElement>(null);
-  const [result, setResult] = useState<IssueResult | null>(null);
+  const [result, setResult] = useState<IssueResult | null>(initial);
   const [busy, setBusy] = useState(false);
   const [followError, setFollowError] = useState<string | null>(null);
   const [position, setPosition] = useState({ top: hit.rect.bottom + 6, left: hit.rect.left });
 
   useEffect(() => {
     let live = true;
-    rpc.call('linearIssue', { id: hit.id, threadId: hit.threadId }).then(
-      next => { if (live) setResult(next); },
-      cause => { if (live) setResult({ id: hit.id, snapshot: null, error: cause instanceof Error ? cause.message : 'Linear lookup failed.', following: false }); },
-    );
+    void request.then(next => { if (live) setResult(next); });
     return () => { live = false; onHover(false); };
-  }, [rpc, hit.id, hit.threadId]);
+  }, [request]);
 
   useLayoutEffect(() => {
     const box = card.current?.getBoundingClientRect();
@@ -211,7 +258,8 @@ function IssueCard({ hit, onHover }: { hit: Hit; onHover: (inside: boolean) => v
     setBusy(true); setFollowError(null);
     try {
       await rpc.call(result.following ? 'unsubscribe' : 'subscribe', { threadId: hit.threadId, platform: 'linear', ids: [result.id] });
-      setResult({ ...result, following: !result.following });
+      const next = { ...result, following: !result.following };
+      setResult(next); onResult(next);
     } catch (cause) {
       setFollowError(cause instanceof Error ? cause.message : 'Could not change the subscription.');
     } finally { setBusy(false); }
@@ -238,7 +286,7 @@ function IssueCard({ hit, onHover }: { hit: Hit; onHover: (inside: boolean) => v
     {!result && <p className="mt-1 text-muted-foreground">Loading…</p>}
     {result?.error && <p role="alert" className="mt-1 text-destructive">{result.error}</p>}
     {snapshot && <>
-      <a href={snapshot.url} target="_blank" rel="noreferrer" className="mt-1 block text-sm font-medium text-foreground hover:underline">{snapshot.title}</a>
+      <a href={snapshot.url} onClick={event => { event.preventDefault(); onOpen(snapshot.url); }} className="mt-1 block text-sm font-medium text-foreground hover:underline">{snapshot.title}</a>
       {labels.length > 0 && <ul aria-label="Labels" className="mt-2 flex flex-wrap gap-1">
         {labels.map(label => <li key={label} className="rounded border px-1.5 py-0.5 text-muted-foreground">{label}</li>)}
       </ul>}
