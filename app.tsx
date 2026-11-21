@@ -1,10 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
-import { definePluginApp, useRealtime, useRealtimeConnectionState, useRpc } from '@get-bb/plugin-sdk/app';
+import { definePluginApp, useRealtime, useRealtimeConnectionState, useRpc, type PluginThreadHeaderActionProps } from '@get-bb/plugin-sdk/app';
 import type { rpcContract } from './server';
 import type { Subscription } from './model';
 import { LinearHoverCards } from './hover-cards';
-function SubscriptionCount({ threadId }: { threadId: string }) {
+const NEUTRAL_TONE = 'border-border text-muted-foreground hover:bg-state-hover';
+const PR_TONES: Record<string, string> = {
+  draft: 'border-muted-foreground/30 bg-muted-foreground/10 text-muted-foreground hover:bg-muted-foreground/20',
+  open: 'border-success/40 bg-success/10 text-success-foreground hover:bg-success/20',
+  merged: 'border-pr-merged/40 bg-pr-merged/10 text-pr-merged hover:bg-pr-merged/20',
+  closed: 'border-destructive/40 bg-destructive/10 text-destructive-text hover:bg-destructive/20',
+};
+const CHIP = 'inline-flex h-7 shrink-0 items-center gap-0.5 rounded-full border px-2.5 text-xs transition-colors';
+const MAX_CHIPS = 3;
+const chipLabel = (item: Subscription) => item.platform === 'github' && item.id.includes('#') ? `#${item.id.slice(item.id.lastIndexOf('#') + 1)}` : item.id;
+const chipTone = (item: Subscription) => item.platform === 'github' && item.snapshot ? PR_TONES[item.snapshot.state] ?? NEUTRAL_TONE : NEUTRAL_TONE;
+const chipTitle = (item: Subscription) => [item.snapshot ? `${item.id}: ${item.snapshot.title}` : item.id, item.error].filter(Boolean).join('\n');
+const ErrorMarker = () => <span aria-hidden="true" className="font-semibold text-warning-text">!</span>;
+function SubscriptionChips({ threadId, isCompactViewport }: PluginThreadHeaderActionProps) {
   const rpc = useRpc<typeof rpcContract>();
   const [items, setItems] = useState<Subscription[]>([]);
   const [open, setOpen] = useState(false);
@@ -48,10 +61,18 @@ function SubscriptionCount({ threadId }: { threadId: string }) {
   }
   if (!items.length) return null;
   const checkedAt = Math.max(...items.map(item => item.checkedAt ?? 0));
+  const shown = items.slice(0, isCompactViewport ? 1 : MAX_CHIPS);
+  const hidden = items.slice(shown.length);
+  const describeItem = (item: Subscription) => `${chipLabel(item)}${item.error ? ' (check failed)' : ''}`;
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger asChild>
-      <button type="button" className="inline-flex h-7 items-center rounded px-2 text-xs text-muted-foreground hover:bg-muted" aria-label={`${items.length} following${items.some(item => item.error) ? ', some checks failed' : ''}`}>
-        {items.length} following{items.some(item => item.error) ? ' · !' : ''}
+      <button type="button" data-no-issue-hover-card="" className="inline-flex min-w-0 items-center gap-1 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label={`Following: ${items.map(describeItem).join(', ')}`}>
+        {shown.map(item => <span key={`${item.platform}:${item.id}`} title={chipTitle(item)} className={`${CHIP} ${chipTone(item)}`}>
+          {chipLabel(item)}{item.error && <ErrorMarker />}
+        </span>)}
+        {hidden.length > 0 && <span title={hidden.map(chipTitle).join('\n')} className={`${CHIP} ${NEUTRAL_TONE}`}>
+          +{hidden.length}{hidden.some(item => item.error) && <ErrorMarker />}
+        </span>}
       </button>
     </Popover.Trigger>
     <Popover.Portal>
@@ -75,6 +96,6 @@ function SubscriptionCount({ threadId }: { threadId: string }) {
   </Popover.Root>;
 }
 export default definePluginApp(app => {
-  app.slots.experimental_threadHeaderAction({ id: 'subscriptions', title: 'Subscriptions', component: SubscriptionCount });
+  app.slots.experimental_threadHeaderAction({ id: 'subscriptions', title: 'Subscriptions', component: SubscriptionChips });
   app.slots.experimental_appOverlay({ id: 'linear-hover-cards', component: LinearHoverCards });
 });

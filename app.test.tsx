@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { loadPluginApp, renderSlot } from '@get-bb/plugin-sdk/testing/app';
 import type { Subscription } from './model';
 afterEach(() => { cleanup(); vi.useRealTimers(); });
-async function setup(initial: Subscription[], fail = false) {
+async function setup(initial: Subscription[], { fail = false, compact = false, open = true } = {}) {
   let items = initial;
   const unsubscribe = vi.fn((input: { threadId: string; platform: string; ids: string[] }) => {
     if (fail) throw new Error('Removal failed');
@@ -12,23 +12,51 @@ async function setup(initial: Subscription[], fail = false) {
     return { ids: input.ids };
   });
   const app = await loadPluginApp(() => import('./app'));
-  const slot = renderSlot(app.threadHeaderActions[0], { threadId: 't1', projectId: 'p1', isCompactViewport: false }, {
+  const slot = renderSlot(app.threadHeaderActions[0], { threadId: 't1', projectId: 'p1', isCompactViewport: compact }, {
     rpc: { list: input => {
       expect(input).toEqual({ threadId: 't1' });
       return { subscriptions: items, intervalSeconds: 60 };
     }, unsubscribe: input => unsubscribe(input as { threadId: string; platform: string; ids: string[] }) },
   });
-  fireEvent.click(await slot.findByText(`${items.length} following`));
-  return { slot, unsubscribe };
+  const trigger = await slot.findByRole('button', { name: /^Following: / });
+  if (open) fireEvent.click(trigger);
+  return { slot, unsubscribe, trigger };
 }
 const item = (platform: string, id: string, checkedAt: number | null = null): Subscription => ({ platform, id, snapshot: null, error: null, checkedAt });
+const pr = (id: string, state: string, error: string | null = null): Subscription => ({
+  ...item('github', id), error, snapshot: { title: `Title of ${id}`, url: 'https://github.com/org/repo/pull/1', state, updatedAt: '', fields: {} },
+});
+it('shows one chip per item, coloured by PR state, with the rest collapsed and any chip opening the list', async () => {
+  const { slot, trigger } = await setup([pr('org/repo#786', 'merged', 'Rate limited'), pr('org/repo#12', 'closed'), item('linear', 'SM-123'), item('github', 'org/repo#9')], { open: false });
+  expect(trigger.getAttribute('aria-label')).toBe('Following: #786 (check failed), #12, SM-123, #9');
+  expect(trigger.hasAttribute('data-no-issue-hover-card')).toBe(true);
+  const merged = slot.getByText('#786');
+  expect(merged.className).toContain('text-pr-merged');
+  expect(merged.title).toBe('org/repo#786: Title of org/repo#786\nRate limited');
+  expect(merged.textContent).toBe('#786!');
+  expect(slot.getByText('#12').className).toContain('text-destructive-text');
+  expect(slot.getByText('SM-123').className).toContain('text-muted-foreground');
+  expect(slot.queryByText('#9')).toBeNull();
+  fireEvent.click(slot.getByText('+1'));
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(screen.getByText('github org/repo#9')).toBeTruthy();
+  slot.lifecycle.unmount();
+});
+it('collapses to the first item and a count on compact viewports', async () => {
+  const { slot } = await setup([pr('org/repo#786', 'open'), item('linear', 'SM-123'), item('linear', 'SM-124')], { compact: true, open: false });
+  expect(slot.getByText('#786').className).toContain('text-success-foreground');
+  expect(slot.queryByText('SM-123')).toBeNull();
+  fireEvent.click(slot.getByText('+2'));
+  expect(screen.getByText('linear SM-124')).toBeTruthy();
+  slot.lifecycle.unmount();
+});
 it('opens the list and updates the elapsed check time every second', async () => {
   const { slot } = await setup([item('linear', 'ENG-1', Date.now() - 5000)]);
   expect(screen.getByText('linear ENG-1')).toBeTruthy();
   expect(screen.getByText('checked: 5 seconds ago')).toBeTruthy();
-  fireEvent.click(screen.getByText('1 following'));
+  fireEvent.click(screen.getByText('ENG-1'));
   vi.useFakeTimers();
-  fireEvent.click(screen.getByText('1 following'));
+  fireEvent.click(screen.getByText('ENG-1'));
   act(() => { vi.advanceTimersByTime(2000); });
   expect(screen.getByText('checked: 7 seconds ago')).toBeTruthy();
   fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
@@ -42,13 +70,13 @@ it('removes one subscription and then unsubscribes all remaining platforms', asy
   await waitFor(() => expect(screen.queryByText('linear ENG-1')).toBeNull());
   expect(unsubscribe).toHaveBeenCalledWith({ threadId: 't1', platform: 'linear', ids: ['ENG-1'] });
   fireEvent.click(screen.getByText('unsubscribe all'));
-  await waitFor(() => expect(screen.queryByText('2 following')).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: /^Following: / })).toBeNull());
   expect(unsubscribe).toHaveBeenCalledWith({ threadId: 't1', platform: 'linear', ids: ['ENG-2'] });
   expect(unsubscribe).toHaveBeenCalledWith({ threadId: 't1', platform: 'github', ids: ['org/repo#1'] });
   slot.lifecycle.unmount();
 });
 it('keeps subscriptions visible and displays removal failures', async () => {
-  const { slot } = await setup([item('linear', 'ENG-1')], true);
+  const { slot } = await setup([item('linear', 'ENG-1')], { fail: true });
   fireEvent.click(screen.getByText('unsubscribe all'));
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Removal failed');
   expect(screen.getByText('linear ENG-1')).toBeTruthy();
