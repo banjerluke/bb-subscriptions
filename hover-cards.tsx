@@ -10,6 +10,9 @@ const RESCAN_DELAY_MS = 300;
 const TEAM_REFRESH_MS = 10 * 60_000;
 const CARD_ATTRIBUTE = 'data-linear-hover-card';
 const TARGET_ATTRIBUTE = 'data-linear-issue-target';
+const COMMAND_ATTRIBUTE = 'data-linear-issue-command';
+/** IDs here sit in rows the user clicks to navigate, so they only respond while Command is held. */
+const GATED = '[data-sidebar="panel"]';
 /** Text the user is typing, or that is not prose, never gets a card. */
 const SKIP = `textarea, input, [contenteditable=""], [contenteditable="true"], script, style, [${CARD_ATTRIBUTE}]`;
 
@@ -30,16 +33,17 @@ function skipped(node: Node) {
   return !parent || parent.closest(SKIP) !== null;
 }
 
-function* matches(node: Text, pattern: RegExp) {
+function* matches(node: Text, pattern: RegExp): Generator<IssueMatch> {
+  const gated = node.parentElement?.closest(GATED) != null;
   for (const match of node.data.matchAll(pattern)) {
     const range = document.createRange();
     range.setStart(node, match.index);
     range.setEnd(node, match.index + match[0].length);
-    yield { id: match[0], range };
+    yield { id: match[0], range, gated };
   }
 }
 
-export interface IssueMatch { id: string; range: Range }
+export interface IssueMatch { id: string; range: Range; gated: boolean }
 
 /** Every issue ID in the page's readable text. */
 export function scanIssueRanges(root: Node, pattern: RegExp): IssueMatch[] {
@@ -56,12 +60,13 @@ const within = (rect: DOMRect, x: number, y: number) => x >= rect.left && x <= r
 /**
  * The issue ID drawn under the pointer, by its glyph boxes. Text often sits under a transparent row link or is
  * `user-select: none`, so caret lookups miss it; the topmost element must still contain the text or be its sibling,
- * so IDs covered by a dialog or clipped out of view never count.
+ * so IDs covered by a dialog or clipped out of view never count. Gated IDs count only while Command is held.
  */
-export function hitTest(x: number, y: number, found: readonly IssueMatch[]): Hit | null {
+export function hitTest(x: number, y: number, found: readonly IssueMatch[], command: boolean): Hit | null {
   const top = document.elementFromPoint(x, y);
   if (!top || top.closest(`[${CARD_ATTRIBUTE}]`)) return null;
-  for (const { id, range } of found) {
+  for (const { id, range, gated } of found) {
+    if (gated && !command) continue;
     const node = range.startContainer;
     if (!(top.contains(node) || top.parentElement?.contains(node)) || !within(range.getBoundingClientRect(), x, y)) continue;
     const rect = Array.from(range.getClientRects()).find(box => within(box, x, y));
@@ -88,14 +93,17 @@ function useTeamPattern(): RegExp | null {
   return useMemo(() => issuePattern(keys), [keys.join('|')]);
 }
 
-/** Keeps `found` current as the page changes, and underlines each match where the CSS Highlight API exists. */
+/** Keeps `found` current as the page changes, and underlines each match where the CSS Highlight API exists, gated ones only while Command is held. */
 function useIssueRanges(pattern: RegExp | null) {
   const found = useRef<IssueMatch[]>([]);
   useEffect(() => {
     if (!pattern) return;
     const registry = typeof Highlight === 'function' ? CSS.highlights : undefined;
     const style = document.createElement('style');
-    style.textContent = `::highlight(${HIGHLIGHT}) { text-decoration: underline dotted; text-decoration-thickness: 1px; text-underline-offset: 3px; } [${TARGET_ATTRIBUTE}] { cursor: pointer !important; }`;
+    style.textContent = `
+      ::highlight(${HIGHLIGHT}) { text-decoration-line: underline; text-decoration-color: color-mix(in oklab, var(--muted-foreground) 45%, transparent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+      :root:not([${COMMAND_ATTRIBUTE}]) ${GATED} ::highlight(${HIGHLIGHT}) { text-decoration-line: none; }
+      [${TARGET_ATTRIBUTE}] { cursor: pointer !important; }`;
     document.head.append(style);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const scan = () => {
@@ -143,7 +151,8 @@ export function LinearHoverCards() {
   useEffect(() => {
     if (!pattern) return;
     let frame = 0;
-    let point = { x: 0, y: 0 };
+    let point: { x: number; y: number } | null = null;
+    let command = false;
     let openTimer: ReturnType<typeof setTimeout> | undefined;
     let closeTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingId: string | null = null;
@@ -160,8 +169,9 @@ export function LinearHoverCards() {
     const close = () => { cancelOpen(); cancelClose(); setShown(null); };
     const check = () => {
       frame = 0;
+      if (!point) return;
       if (overCard.current) { pointAt(null); cancelOpen(); cancelClose(); return; }
-      const hit = hitTest(point.x, point.y, found.current);
+      const hit = hitTest(point.x, point.y, found.current, command);
       pointAt(hit?.target ?? null);
       const current = shownRef.current;
       if (hit && current && hit.id === current.id && hit.rect.top === current.rect.top && hit.rect.left === current.rect.left) { cancelOpen(); cancelClose(); return; }
@@ -179,15 +189,23 @@ export function LinearHoverCards() {
     const onMove = (event: PointerEvent) => {
       if (event.pointerType !== 'mouse') return;
       point = { x: event.clientX, y: event.clientY };
+      setCommand(event.metaKey);
+      if (!frame) frame = requestAnimationFrame(check);
+    };
+    const setCommand = (held: boolean) => {
+      if (held === command) return;
+      command = held;
+      document.documentElement.toggleAttribute(COMMAND_ATTRIBUTE, held);
       if (!frame) frame = requestAnimationFrame(check);
     };
     const onScroll = (event: Event) => { if (!(event.target instanceof Element && event.target.closest(`[${CARD_ATTRIBUTE}]`))) close(); };
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    const onKey = (event: KeyboardEvent) => { setCommand(event.metaKey); if (event.key === 'Escape') close(); };
+    const onBlur = () => { setCommand(false); close(); };
     const onDown = (event: PointerEvent) => { if (!(event.target instanceof Element && event.target.closest(`[${CARD_ATTRIBUTE}]`))) close(); };
-    /** A plain click on an ID opens the issue in place of whatever the text sits in, such as a sidebar row's link. */
+    /** A click or Command-click on an ID opens the issue in place of whatever the text sits in; sidebar IDs need Command. */
     const onClick = (event: MouseEvent) => {
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || window.getSelection()?.isCollapsed === false) return;
-      const hit = hitTest(event.clientX, event.clientY, found.current);
+      if (event.button !== 0 || event.ctrlKey || event.shiftKey || event.altKey || window.getSelection()?.isCollapsed === false) return;
+      const hit = hitTest(event.clientX, event.clientY, found.current, event.metaKey);
       if (!hit) return;
       event.preventDefault(); event.stopPropagation();
       close();
@@ -199,16 +217,19 @@ export function LinearHoverCards() {
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('click', onClick, true);
     document.addEventListener('scroll', onScroll, true);
-    document.addEventListener('keydown', onKey);
-    window.addEventListener('blur', close);
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('keyup', onKey, true);
+    window.addEventListener('blur', onBlur);
     return () => {
       cancelAnimationFrame(frame); cancelOpen(); cancelClose(); setShown(null); pointAt(null);
+      document.documentElement.removeAttribute(COMMAND_ATTRIBUTE);
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('click', onClick, true);
       document.removeEventListener('scroll', onScroll, true);
-      document.removeEventListener('keydown', onKey);
-      window.removeEventListener('blur', close);
+      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('keyup', onKey, true);
+      window.removeEventListener('blur', onBlur);
     };
   }, [pattern, lookup]);
 

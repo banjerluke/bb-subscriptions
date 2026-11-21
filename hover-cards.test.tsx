@@ -10,3 +10,8 @@ it('finds issue IDs for known teams in readable text only', () => {
     <textarea>SM-5</textarea><div contenteditable="true">SM-6</div><code>SM-7</code>`;
   expect(scanIssueRanges(document.body, issuePattern(['SM', 'ENG'])!).map(match => match.range.toString())).toEqual(['SM-1827', 'ENG-4', 'SM-90', 'SM-7']);
 });
+
+it('gates issue IDs inside the sidebar', () => {
+  document.body.innerHTML = `<main>SM-1</main><div data-sidebar="panel"><a><span>SM-2</span></a></div>`;
+  expect(scanIssueRanges(document.body, issuePattern(['SM'])!).map(({ id, gated }) => [id, gated])).toEqual([['SM-1', false], ['SM-2', true]]);
+});
