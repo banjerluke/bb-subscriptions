@@ -15,3 +15,8 @@ it('gates issue IDs inside the sidebar', () => {
   document.body.innerHTML = `<main>SM-1</main><div data-sidebar="panel"><a><span>SM-2</span></a></div>`;
   expect(scanIssueRanges(document.body, issuePattern(['SM'])!).map(({ id, gated }) => [id, gated])).toEqual([['SM-1', false], ['SM-2', true]]);
 });
+
+it('skips issue IDs inside elements that opt out of hover cards', () => {
+  document.body.innerHTML = `<p>SM-1</p><button data-no-issue-hover-card><span>SM-2</span></button>`;
+  expect(scanIssueRanges(document.body, issuePattern(['SM'])!).map(match => match.id)).toEqual(['SM-1']);
+});

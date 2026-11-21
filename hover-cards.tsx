@@ -11,10 +11,11 @@ const TEAM_REFRESH_MS = 10 * 60_000;
 const CARD_ATTRIBUTE = 'data-linear-hover-card';
 const TARGET_ATTRIBUTE = 'data-linear-issue-target';
 const COMMAND_ATTRIBUTE = 'data-linear-issue-command';
+const NO_HOVER_CARD_ATTRIBUTE = 'data-no-issue-hover-card';
 /** IDs here sit in rows the user clicks to navigate, so they only respond while Command is held. */
 const GATED = '[data-sidebar="panel"]';
 /** Text the user is typing, or that is not prose, never gets a card. */
-const SKIP = `textarea, input, [contenteditable=""], [contenteditable="true"], script, style, [${CARD_ATTRIBUTE}]`;
+const SKIP = `textarea, input, [contenteditable=""], [contenteditable="true"], script, style, [${CARD_ATTRIBUTE}], [${NO_HOVER_CARD_ATTRIBUTE}]`;
 
 interface Hit { id: string; rect: DOMRect; threadId: string | null; target: Element }
 type IssueResult = { id: string; snapshot: Snapshot | null; error: string | null; following: boolean };
