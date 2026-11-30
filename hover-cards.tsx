@@ -29,6 +29,17 @@ export function issuePattern(keys: string[]): RegExp | null {
   return valid.length ? new RegExp(`(?<![A-Za-z0-9_])(?:${valid.join('|')})-[1-9]\\d*(?![A-Za-z0-9_])`, 'g') : null;
 }
 
+/** Rewrites Linear web URLs to the desktop app scheme so bb hands them straight to the Linear app. */
+export function linearAppUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname === 'linear.app' && !parsed.port && !parsed.username && !parsed.password) {
+      return `linear://linear.app${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch { /* Leave non-URL strings unchanged. */ }
+  return url;
+}
+
 function skipped(node: Node) {
   const parent = node.parentElement;
   return !parent || parent.closest(SKIP) !== null;
@@ -211,8 +222,8 @@ export function LinearHoverCards() {
       event.preventDefault(); event.stopPropagation();
       close();
       const url = known.current.get(keyOf(hit))?.snapshot?.url;
-      if (url) navigateRef.current.openUrl(url);
-      else void lookup(hit).then(result => { if (result.snapshot) navigateRef.current.openUrl(result.snapshot.url); });
+      if (url) navigateRef.current.openUrl(linearAppUrl(url));
+      else void lookup(hit).then(result => { if (result.snapshot) navigateRef.current.openUrl(linearAppUrl(result.snapshot.url)); });
     };
     document.addEventListener('pointermove', onMove, { passive: true });
     document.addEventListener('pointerdown', onDown, true);
@@ -236,7 +247,7 @@ export function LinearHoverCards() {
 
   if (!shown) return null;
   const key = keyOf(shown);
-  return <IssueCard key={key} hit={shown} request={shown.request} initial={known.current.get(key) ?? null} onResult={result => remember(key, result)} onHover={inside => { overCard.current = inside; }} onOpen={url => navigate.openUrl(url)} />;
+  return <IssueCard key={key} hit={shown} request={shown.request} initial={known.current.get(key) ?? null} onResult={result => remember(key, result)} onHover={inside => { overCard.current = inside; }} onOpen={url => navigate.openUrl(linearAppUrl(url))} />;
 }
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
@@ -308,7 +319,7 @@ function IssueCard({ hit, request, initial, onResult, onHover, onOpen }: IssueCa
     {!result && <p className="mt-1 text-muted-foreground">Loading…</p>}
     {result?.error && <p role="alert" className="mt-1 text-destructive">{result.error}</p>}
     {snapshot && <>
-      <a href={snapshot.url} onClick={event => { event.preventDefault(); onOpen(snapshot.url); }} className="mt-1 block text-sm font-medium text-foreground hover:underline">{snapshot.title}</a>
+      <a href={linearAppUrl(snapshot.url)} onClick={event => { event.preventDefault(); onOpen(snapshot.url); }} className="mt-1 block text-sm font-medium text-foreground hover:underline">{snapshot.title}</a>
       {labels.length > 0 && <ul aria-label="Labels" className="mt-2 flex flex-wrap gap-1">
         {labels.map(label => <li key={label} className="rounded border px-1.5 py-0.5 text-muted-foreground">{label}</li>)}
       </ul>}

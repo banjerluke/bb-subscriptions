@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest';
-import { issuePattern, scanIssueRanges } from './hover-cards';
+import { issuePattern, linearAppUrl, scanIssueRanges } from './hover-cards';
 
 it('finds issue IDs for known teams in readable text only', () => {
   expect(issuePattern([])).toBeNull();
@@ -19,4 +19,11 @@ it('gates issue IDs inside the sidebar', () => {
 it('skips issue IDs inside elements that opt out of hover cards', () => {
   document.body.innerHTML = `<p>SM-1</p><button data-no-issue-hover-card><span>SM-2</span></button>`;
   expect(scanIssueRanges(document.body, issuePattern(['SM'])!).map(match => match.id)).toEqual(['SM-1']);
+});
+
+it('rewrites linear.app web URLs to the Linear desktop app scheme', () => {
+  expect(linearAppUrl('https://linear.app/strummachine/issue/SM-1449/slug?tab=comments#c1')).toBe('linear://linear.app/strummachine/issue/SM-1449/slug?tab=comments#c1');
+  expect(linearAppUrl('linear://linear.app/strummachine/issue/SM-1449')).toBe('linear://linear.app/strummachine/issue/SM-1449');
+  expect(linearAppUrl('https://github.com/org/repo/pull/1')).toBe('https://github.com/org/repo/pull/1');
+  expect(linearAppUrl('https://user:pass@linear.app/strummachine/issue/SM-1449')).toBe('https://user:pass@linear.app/strummachine/issue/SM-1449');
 });
