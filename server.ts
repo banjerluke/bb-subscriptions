@@ -47,6 +47,7 @@ export default function plugin(bb: BbPluginApi) {
     debounceSeconds: { type: 'number', label: 'Debounce notifications within (seconds)', description: 'Changes seen within this window go out as one message. While a thread is busy, later changes rewrite the message already waiting for it.', default: 10, experimental_schema: z.number().int().min(0).max(600) },
     ignoreRoutineChanges: { type: 'boolean', label: 'Skip routine PR changes', description: 'Send no update for new commits, checks that pass or are still running, or a draft marked ready for review. Failing checks still report.', default: false },
     ignoredCommentAuthors: { type: 'string', label: 'Ignore comments by', description: 'Comma-separated GitHub logins and Linear user names, matched case-insensitively. Their comments and comment edits send no updates.', default: '', experimental_schema: z.string().max(1000) },
+    linearReviewRepos: { type: 'string', label: 'Open GitHub PRs in Linear Reviews', description: 'Comma-separated GitHub repositories (owner/repo or owner/*) whose PR links open in the Linear desktop app instead of GitHub.', default: '', experimental_schema: z.string().max(1000) },
     ...providerSettings,
   });
   const db = bb.storage.database();
