@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useBbNavigate, useRealtimeConnectionState, useRpc } from '@get-bb/plugin-sdk/app';
+import { useBbNavigate, useRealtimeConnectionState, useRpc, useSettings } from '@get-bb/plugin-sdk/app';
 import type { rpcContract } from './server';
 import type { Snapshot } from './model';
 
@@ -29,12 +29,46 @@ export function issuePattern(keys: string[]): RegExp | null {
   return valid.length ? new RegExp(`(?<![A-Za-z0-9_])(?:${valid.join('|')})-[1-9]\\d*(?![A-Za-z0-9_])`, 'g') : null;
 }
 
-/** Rewrites Linear web URLs to the desktop app scheme so bb hands them straight to the Linear app. */
-export function linearAppUrl(url: string): string {
+const GITHUB_PR_PATH = /^\/([^/]+)\/([^/]+)\/pull\/([1-9]\d*)(?:\/(files|changes|commits|checks))?\/?$/;
+
+export function parseRepoMatchers(raw: unknown): string[] {
+  if (typeof raw !== 'string') return [];
+  return raw
+    .split(',')
+    .map(entry => entry.trim().toLowerCase())
+    .filter(entry => /^[a-z0-9._-]+\/(?:\*|[a-z0-9._-]+)$/.test(entry));
+}
+
+function matchesRepo(owner: string, repo: string, matchers: readonly string[]): boolean {
+  const o = owner.toLowerCase();
+  const full = `${o}/${repo.toLowerCase()}`;
+  return matchers.some(matcher => matcher === full || matcher === `${o}/*`);
+}
+
+/** Rewrites Linear web URLs (and configured GitHub PR URLs) to the desktop app scheme so bb hands them straight to the Linear app. */
+export function linearAppUrl(url: string, reviewRepos: readonly string[] = []): string {
   try {
     const parsed = new URL(url);
-    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname === 'linear.app' && !parsed.port && !parsed.username && !parsed.password) {
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.port || parsed.username || parsed.password) return url;
+    if (parsed.hostname === 'linear.app') {
       return `linear://linear.app${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+    if (parsed.hostname === 'linear.review') {
+      const pr = GITHUB_PR_PATH.exec(parsed.pathname);
+      if (pr) {
+        const [, owner, repo, number, tab] = pr;
+        const suffix = tab ? `/${tab === 'files' ? 'changes' : tab}` : '';
+        return `linear://linear.app/review/${owner}/${repo}/pull/${number}${suffix}${parsed.search}${parsed.hash}`;
+      }
+      return `linear://linear.app/review${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+    if ((parsed.hostname === 'github.com' || parsed.hostname === 'www.github.com') && reviewRepos.length > 0) {
+      const pr = GITHUB_PR_PATH.exec(parsed.pathname);
+      if (pr && matchesRepo(pr[1], pr[2], reviewRepos)) {
+        const [, owner, repo, number, tab] = pr;
+        const suffix = tab ? `/${tab === 'files' ? 'changes' : tab}` : '';
+        return `linear://linear.app/review/${owner}/${repo}/pull/${number}${suffix}${parsed.search}${parsed.hash}`;
+      }
     }
   } catch { /* Leave non-URL strings unchanged. */ }
   return url;
@@ -159,6 +193,25 @@ export function LinearHoverCards() {
   const navigate = useBbNavigate();
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
+  const settings = useSettings();
+  const reviewRepos = useMemo(() => parseRepoMatchers(settings.values?.linearReviewRepos), [settings.values?.linearReviewRepos]);
+
+  useEffect(() => {
+    const onLinkClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || window.getSelection()?.isCollapsed === false) return;
+      const target = event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
+      const anchor = target?.closest<HTMLAnchorElement>('a[href]');
+      const rawHref = anchor?.getAttribute('href');
+      if (!rawHref) return;
+      const rewritten = linearAppUrl(rawHref, reviewRepos);
+      if (rewritten === rawHref) return;
+      event.preventDefault();
+      event.stopPropagation();
+      navigateRef.current.openUrl(rewritten);
+    };
+    document.addEventListener('click', onLinkClick, true);
+    return () => document.removeEventListener('click', onLinkClick, true);
+  }, [reviewRepos]);
 
   useEffect(() => {
     if (!pattern) return;

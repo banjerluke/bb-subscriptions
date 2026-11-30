@@ -82,3 +82,29 @@ it('keeps subscriptions visible and displays removal failures', async () => {
   expect(screen.getByText('linear ENG-1')).toBeTruthy();
   slot.lifecycle.unmount();
 });
+it('intercepts clicks on configured GitHub PR links and Linear links anywhere in bb', async () => {
+  const app = await loadPluginApp(() => import('./app'));
+  const slot = renderSlot(app.appOverlays[0], {}, {
+    settings: { linearReviewRepos: 'strummachine/sm-app' },
+    rpc: { linearTeamKeys: () => ({ keys: [] }) },
+  });
+  const container = document.createElement('div');
+  container.innerHTML = `
+    <a id="sm-pr" href="https://github.com/strummachine/sm-app/pull/500"><span>#500</span></a>
+    <a id="other-pr" href="https://github.com/get-bb/bb/pull/1"><span>#1</span></a>
+    <a id="linear-doc" href="https://linear.app/strummachine/project/p1"><span>Project</span></a>`;
+  document.body.append(container);
+  try {
+    fireEvent.click(container.querySelector('#sm-pr span')!);
+    fireEvent.click(container.querySelector('#sm-pr span')!, { metaKey: true });
+    fireEvent.click(container.querySelector('#other-pr span')!);
+    fireEvent.click(container.querySelector('#linear-doc span')!);
+    expect(slot.navigateCalls).toEqual([
+      { method: 'openUrl', url: 'linear://linear.app/review/strummachine/sm-app/pull/500' },
+      { method: 'openUrl', url: 'linear://linear.app/strummachine/project/p1' },
+    ]);
+  } finally {
+    container.remove();
+    slot.lifecycle.unmount();
+  }
+});

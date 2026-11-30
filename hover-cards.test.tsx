@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest';
-import { issuePattern, linearAppUrl, scanIssueRanges } from './hover-cards';
+import { issuePattern, linearAppUrl, parseRepoMatchers, scanIssueRanges } from './hover-cards';
 
 it('finds issue IDs for known teams in readable text only', () => {
   expect(issuePattern([])).toBeNull();
@@ -24,6 +24,19 @@ it('skips issue IDs inside elements that opt out of hover cards', () => {
 it('rewrites linear.app web URLs to the Linear desktop app scheme', () => {
   expect(linearAppUrl('https://linear.app/strummachine/issue/SM-1449/slug?tab=comments#c1')).toBe('linear://linear.app/strummachine/issue/SM-1449/slug?tab=comments#c1');
   expect(linearAppUrl('linear://linear.app/strummachine/issue/SM-1449')).toBe('linear://linear.app/strummachine/issue/SM-1449');
+  expect(linearAppUrl('https://linear.review/strummachine/sm-app/pull/500/files')).toBe('linear://linear.app/review/strummachine/sm-app/pull/500/changes');
   expect(linearAppUrl('https://github.com/org/repo/pull/1')).toBe('https://github.com/org/repo/pull/1');
   expect(linearAppUrl('https://user:pass@linear.app/strummachine/issue/SM-1449')).toBe('https://user:pass@linear.app/strummachine/issue/SM-1449');
+});
+
+it('rewrites configured GitHub PR URLs to Linear review desktop URLs', () => {
+  const repos = parseRepoMatchers('strummachine/sm-app, acme/*, invalid');
+  expect(repos).toEqual(['strummachine/sm-app', 'acme/*']);
+  expect(linearAppUrl('https://github.com/strummachine/sm-app/pull/500', repos)).toBe('linear://linear.app/review/strummachine/sm-app/pull/500');
+  expect(linearAppUrl('https://github.com/strummachine/sm-app/pull/500/files#diff-1', repos)).toBe('linear://linear.app/review/strummachine/sm-app/pull/500/changes#diff-1');
+  expect(linearAppUrl('https://github.com/strummachine/sm-app/pull/500/commits', repos)).toBe('linear://linear.app/review/strummachine/sm-app/pull/500/commits');
+  expect(linearAppUrl('https://github.com/strummachine/sm-app/pull/500/checks', repos)).toBe('linear://linear.app/review/strummachine/sm-app/pull/500/checks');
+  expect(linearAppUrl('https://github.com/acme/web/pull/12', repos)).toBe('linear://linear.app/review/acme/web/pull/12');
+  expect(linearAppUrl('https://github.com/strummachine/other/pull/9', repos)).toBe('https://github.com/strummachine/other/pull/9');
+  expect(linearAppUrl('https://github.com/strummachine/sm-app/issues/500', repos)).toBe('https://github.com/strummachine/sm-app/issues/500');
 });
