@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFakePluginHost, makeQueueEntry, makeThreadResponse, experimental_scanPublicSdkOnly } from '@get-bb/plugin-sdk/testing';
 import plugin from './server';
 import { describe as transition, type Snapshot } from './model';
-import { fetchBatch, githubRepositoryFromRemote, provider, ProviderError } from './providers';
-vi.mock('./providers', async original => ({ ...await original<typeof import('./providers')>(), fetchBatch: vi.fn() }));
+import { fetchBatch, fetchTeamKeys, githubRepositoryFromRemote, provider, ProviderError } from './providers';
+vi.mock('./providers', async original => ({ ...await original<typeof import('./providers')>(), fetchBatch: vi.fn(), fetchTeamKeys: vi.fn(async () => []) }));
 const canonical = (platform: string, raw: string, repository = '') => provider(platform).canonical(raw, { config: {}, repository });
 /** Every id in the batch resolves to `value` (a snapshot or a ProviderError). */
 const resolveAll = (value: Snapshot | ProviderError) => vi.mocked(fetchBatch).mockImplementation(async (_platform, ids) => ({ items: new Map(ids.map(id => [id, value])) }));
@@ -22,7 +22,7 @@ async function due(h: ReturnType<typeof host>) { const current: any = await h.ha
 const sentText = (h: ReturnType<typeof host>, n = 0) => (h.harness.inspection.sdk.callsTo('threads.send')[n][0] as any).input[0].text as string;
 const input = { threadId: 't1', platform: 'github', ids: ['o/r#1'] };
 const db = (h: ReturnType<typeof host>) => h.bb.storage.database();
-afterEach(async () => { for (const h of hosts.splice(0)) await h.harness.lifecycle.dispose(); vi.restoreAllMocks(); vi.mocked(fetchBatch).mockReset(); });
+afterEach(async () => { for (const h of hosts.splice(0)) await h.harness.lifecycle.dispose(); vi.restoreAllMocks(); vi.mocked(fetchBatch).mockReset(); vi.mocked(fetchTeamKeys).mockReset(); });
 describe('IDs and summaries', () => {
   it('normalizes URLs, defaults and provider casing', () => {
     expect(canonical('github', 'https://github.com/O/R/pull/12/files')).toBe('o/r#12');
@@ -261,9 +261,30 @@ describe('thread items', () => {
     resolveAll(issue);
     await h.harness.behavior.callRpc('subscribe', { threadId: 't1', platform: 'linear', ids: ['SM-1827'] });
     const items = () => h.harness.behavior.callRpc('threadItems', { keys: ['t1', 't2'] });
-    expect(await items()).toEqual({ t1: [{ platform: 'linear', id: 'SM-1827', title: null, state: null, url: null }], t2: [] });
+    expect(await items()).toEqual({ t1: [{ platform: 'linear', id: 'SM-1827', title: null, state: null, url: null, followed: true }], t2: [] });
     await cycle(h, () => expect(db(h).prepare("SELECT snapshot FROM subscriptions WHERE id='SM-1827'").get()).toMatchObject({ snapshot: expect.any(String) }));
-    expect(await items()).toEqual({ t1: [{ platform: 'linear', id: 'SM-1827', title: 'Count-in drift', state: 'In Progress', url: issue.url }], t2: [] });
+    expect(await items()).toEqual({ t1: [{ platform: 'linear', id: 'SM-1827', title: 'Count-in drift', state: 'In Progress', url: issue.url, followed: true }], t2: [] });
+  });
+  it('adds Linear issues a title names, looked up in one batch, without repeating a followed one', async () => {
+    const h = host();
+    vi.mocked(fetchTeamKeys).mockResolvedValue(['SM']);
+    h.harness.inspection.sdk.stub('threads.list', async () => [
+      makeThreadResponse({ id: 't1', title: 'SM-1827: fix drift, then sm-12 and ENG-4' }),
+      makeThreadResponse({ id: 't2', title: 'Look at SM-12 again' }),
+    ]);
+    const issue = (id: string): Snapshot => ({ title: `Issue ${id}`, url: `https://linear.app/sm/issue/${id}/x`, state: 'Todo', updatedAt: '2026-01-01', fields: {} });
+    vi.mocked(fetchBatch).mockImplementation(async (_platform, ids) => ({ items: new Map(ids.map(id => [id, issue(id)])) }));
+    await h.harness.behavior.callRpc('subscribe', { threadId: 't1', platform: 'linear', ids: ['SM-1827'] });
+    vi.mocked(fetchBatch).mockClear();
+    expect(await h.harness.behavior.callRpc('threadItems', { keys: ['t1', 't2'] })).toEqual({
+      t1: [
+        { platform: 'linear', id: 'SM-1827', title: null, state: null, url: null, followed: true },
+        { platform: 'linear', id: 'SM-12', title: 'Issue SM-12', state: 'Todo', url: issue('SM-12').url, followed: false },
+      ],
+      t2: [{ platform: 'linear', id: 'SM-12', title: 'Issue SM-12', state: 'Todo', url: issue('SM-12').url, followed: false }],
+    });
+    expect(fetchBatch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetchBatch).mock.calls[0]![1]).toEqual(['SM-12']);
   });
 });
 describe('hover cards', () => {

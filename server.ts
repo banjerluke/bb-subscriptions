@@ -9,7 +9,13 @@ const scope = z.object({ threadId: z.string().min(1).max(200) });
 const mutation = scope.extend({ platform: platformSchema, ids: z.array(z.string().min(1).max(1000)).min(1).max(50) });
 const issueInput = z.object({ id: z.string().min(1).max(100), threadId: z.string().min(1).max(200).nullable() });
 const threadKeys = z.object({ keys: z.array(z.string().min(1).max(200)).min(1).max(200) });
-const followedItem = z.object({ platform: z.string(), id: z.string(), title: z.string().nullable(), state: z.string().nullable(), url: z.string().nullable() });
+const threadItem = z.object({
+  platform: z.string(), id: z.string(), title: z.string().nullable(), state: z.string().nullable(), url: z.string().nullable(),
+  /** False for a Linear issue the thread's title names but does not follow. */
+  followed: z.boolean(),
+});
+/** At most this many issues named in one thread's title are looked up. */
+const MENTIONS_PER_THREAD = 3;
 /** The tag a thread's followed items carry in bb's query cache. */
 const threadTag = (threadId: string) => `thread:${threadId}`;
 export const rpcContract = defineRpcContract({
@@ -18,8 +24,11 @@ export const rpcContract = defineRpcContract({
   unsubscribe: { input: mutation, output: z.object({ ids: z.array(z.string()) }) },
   linearTeamKeys: { input: z.object({}), output: z.object({ keys: z.array(z.string()) }) },
   linearIssue: { input: issueInput, output: z.object({ id: z.string(), snapshot: snapshotSchema.nullable(), error: z.string().nullable(), following: z.boolean() }) },
-  /** What each thread follows, keyed by thread id, for lists that badge many threads at once (BB Sidebar's Map). */
-  threadItems: { input: threadKeys, output: z.record(z.string(), z.array(followedItem)), keyTags: (key: string) => [threadTag(key)] },
+  /**
+   * What each thread follows, then the Linear issues its title names, keyed by thread id, for lists that
+   * badge many threads at once (BB Sidebar's Map).
+   */
+  threadItems: { input: threadKeys, output: z.record(z.string(), z.array(threadItem)), keyTags: (key: string) => [threadTag(key)] },
 });
 /** How long hover cards reuse a Linear lookup. */
 export const HOVER_TTL_MS = 120_000;
@@ -37,6 +46,10 @@ function ttlCache<T>(ttlMs: number, max: number) {
       value.catch(() => { if (entries.get(key)?.value === value) entries.delete(key); });
       while (entries.size > max) entries.delete(entries.keys().next().value!);
       return value;
+    },
+    has(key: string): boolean {
+      const hit = entries.get(key);
+      return !!hit && Date.now() - hit.at < ttlMs;
     },
     clear: () => entries.clear(),
   };
@@ -100,10 +113,6 @@ export default function plugin(bb: BbPluginApi) {
       changed(input.threadId); return { ids };
     });
   }
-  const threadItems = async ({ keys }: z.infer<typeof threadKeys>) => Object.fromEntries(keys.map(threadId => [threadId, rows(threadId).map(row => {
-    const snap = row.snapshot ? snapshotSchema.parse(JSON.parse(row.snapshot)) : null;
-    return { platform: row.platform, id: row.id, title: snap?.title ?? null, state: snap?.state ?? null, url: snap?.url ?? null };
-  })]));
   bb.rpc.register(rpcContract, { list, subscribe: input => mutate(input, true), unsubscribe: input => mutate(input, false), linearTeamKeys, linearIssue, threadItems });
 
   const usage = [
@@ -190,6 +199,62 @@ export default function plugin(bb: BbPluginApi) {
     } catch (cause) {
       return { id, snapshot: null, error: cause instanceof ProviderError ? cause.message : 'Linear lookup failed.', following };
     }
+  }
+
+  /** Snapshots for Linear issues, from the watcher's fresh reads, the hover cache, or one batched request for the rest. */
+  async function lookupIssues(ids: readonly string[]): Promise<Map<string, Snapshot>> {
+    const found = new Map<string, Snapshot>();
+    const fresh = Date.now() - HOVER_TTL_MS;
+    for (const id of ids) {
+      const watched = db.prepare("SELECT snapshot FROM subscriptions WHERE platform='linear' AND id=? AND snapshot IS NOT NULL AND error IS NULL AND checked >= ? ORDER BY checked DESC LIMIT 1").get(id, fresh) as Pick<Row, 'snapshot'> | undefined;
+      if (watched?.snapshot) found.set(id, snapshotSchema.parse(JSON.parse(watched.snapshot)));
+    }
+    const missing = ids.filter(id => !found.has(id) && !issues.has(id));
+    let batch: Promise<Awaited<ReturnType<typeof fetchBatch>>> | null = null;
+    const load = (id: string) => async () => {
+      batch ??= (async () => {
+        const pause = paused.get('linear');
+        if (pause && pause.until > Date.now()) throw new ProviderError(pause.message);
+        const result = await fetchBatch('linear', missing, { config: await settings.get() as ProviderConfig, signal: lookupSignal() });
+        if (result.pause) paused.set('linear', { until: Date.now() + result.pause.retryMs, message: result.pause.message });
+        return result;
+      })();
+      const outcome = (await batch).items.get(id) ?? new ProviderError('Linear returned no result for this issue.');
+      if (outcome instanceof ProviderError) throw outcome;
+      return snapshotSchema.parse(outcome);
+    };
+    await Promise.all(ids.filter(id => !found.has(id)).map(async id => {
+      try { found.set(id, await issues.get(id, load(id))); } catch { /* No badge state; the next read retries. */ }
+    }));
+    return found;
+  }
+
+  /** Linear issue ids a title names, for teams this Linear workspace has, in order. */
+  function mentionedIssues(title: string, teamKeys: readonly string[]): string[] {
+    if (!teamKeys.length) return [];
+    const pattern = new RegExp(`\\b(${teamKeys.join('|')})-(\\d+)\\b`, 'gi');
+    return [...new Set([...title.matchAll(pattern)].map(match => `${match[1]!.toUpperCase()}-${match[2]}`))].slice(0, MENTIONS_PER_THREAD);
+  }
+
+  async function threadItems({ keys }: z.infer<typeof threadKeys>) {
+    const followed = new Map(keys.map(threadId => [threadId, rows(threadId).map(row => {
+      const snap = row.snapshot ? snapshotSchema.parse(JSON.parse(row.snapshot)) : null;
+      return { platform: row.platform, id: row.id, title: snap?.title ?? null, state: snap?.state ?? null, url: snap?.url ?? null, followed: true };
+    })]));
+    const { keys: teamKeys } = await linearTeamKeys();
+    // `threadIds` is newer than this plugin's SDK types (bb 0.47); an older bb lists other threads, which match no key.
+    const listArgs = { threadIds: keys, limit: keys.length };
+    const threads = teamKeys.length ? await bb.sdk.threads.list(listArgs).catch(() => []) : [];
+    const mentions = new Map(threads.map(thread => [thread.id, mentionedIssues(thread.title ?? thread.titleFallback ?? '', teamKeys)
+      .filter(id => !followed.get(thread.id)?.some(item => item.platform === 'linear' && item.id === id))]));
+    const snapshots = await lookupIssues([...new Set([...mentions.values()].flat())]);
+    return Object.fromEntries(keys.map(threadId => [threadId, [
+      ...followed.get(threadId) ?? [],
+      ...(mentions.get(threadId) ?? []).map(id => {
+        const snap = snapshots.get(id);
+        return { platform: 'linear', id, title: snap?.title ?? null, state: snap?.state ?? null, url: snap?.url ?? null, followed: false };
+      }),
+    ]]));
   }
 
   async function poll(signal: AbortSignal) {
