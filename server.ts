@@ -8,12 +8,18 @@ import { fetchBatch, fetchTeamKeys, githubRepositoryFromRemote, isBareNumber, pl
 const scope = z.object({ threadId: z.string().min(1).max(200) });
 const mutation = scope.extend({ platform: platformSchema, ids: z.array(z.string().min(1).max(1000)).min(1).max(50) });
 const issueInput = z.object({ id: z.string().min(1).max(100), threadId: z.string().min(1).max(200).nullable() });
+const threadKeys = z.object({ keys: z.array(z.string().min(1).max(200)).min(1).max(200) });
+const followedItem = z.object({ platform: z.string(), id: z.string(), title: z.string().nullable(), state: z.string().nullable(), url: z.string().nullable() });
+/** The tag a thread's followed items carry in bb's query cache. */
+const threadTag = (threadId: string) => `thread:${threadId}`;
 export const rpcContract = defineRpcContract({
   list: { input: scope, output: z.object({ subscriptions: z.array(subscriptionSchema), intervalSeconds: z.number() }) },
   subscribe: { input: mutation, output: z.object({ ids: z.array(z.string()) }) },
   unsubscribe: { input: mutation, output: z.object({ ids: z.array(z.string()) }) },
   linearTeamKeys: { input: z.object({}), output: z.object({ keys: z.array(z.string()) }) },
   linearIssue: { input: issueInput, output: z.object({ id: z.string(), snapshot: snapshotSchema.nullable(), error: z.string().nullable(), following: z.boolean() }) },
+  /** What each thread follows, keyed by thread id, for lists that badge many threads at once (BB Sidebar's Map). */
+  threadItems: { input: threadKeys, output: z.record(z.string(), z.array(followedItem)), keyTags: (key: string) => [threadTag(key)] },
 });
 /** How long hover cards reuse a Linear lookup. */
 export const HOVER_TTL_MS = 120_000;
@@ -53,7 +59,12 @@ export default function plugin(bb: BbPluginApi) {
   const db = bb.storage.database();
   bb.storage.migrate(db, [`CREATE TABLE subscriptions (thread TEXT NOT NULL, platform TEXT NOT NULL, id TEXT NOT NULL, snapshot TEXT, error TEXT, checked INTEGER, due INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, generation TEXT NOT NULL, PRIMARY KEY(thread, platform, id))`,
     `CREATE TABLE pending (thread TEXT PRIMARY KEY, baselines TEXT NOT NULL, flush_at INTEGER NOT NULL, dirty INTEGER NOT NULL DEFAULT 1, queued_id TEXT, queued_updated INTEGER)`]);
-  const changed = (threadId: string) => bb.realtime.publish('subscriptions-changed', { threadId });
+  // bb's query cache rereads a thread's `threadItems` row on this tag. Older bb has no invalidation; its caches go stale until reread.
+  const invalidate: unknown = Reflect.get(bb.rpc, 'experimental_invalidate');
+  const changed = (threadId: string) => {
+    bb.realtime.publish('subscriptions-changed', { threadId });
+    if (typeof invalidate === 'function') invalidate.call(bb.rpc, [threadTag(threadId)]);
+  };
   const rules = (platform: string, config: ProviderConfig): CompareRules => ({ commentField: provider(platform).commentField, routine: config.ignoreRoutineChanges ? provider(platform).routine : undefined });
   const rows = (threadId: string) => db.prepare('SELECT * FROM subscriptions WHERE thread = ? ORDER BY platform, id').all(threadId) as Row[];
   const list = async ({ threadId }: z.infer<typeof scope>) => ({
@@ -89,7 +100,11 @@ export default function plugin(bb: BbPluginApi) {
       changed(input.threadId); return { ids };
     });
   }
-  bb.rpc.register(rpcContract, { list, subscribe: input => mutate(input, true), unsubscribe: input => mutate(input, false), linearTeamKeys, linearIssue });
+  const threadItems = async ({ keys }: z.infer<typeof threadKeys>) => Object.fromEntries(keys.map(threadId => [threadId, rows(threadId).map(row => {
+    const snap = row.snapshot ? snapshotSchema.parse(JSON.parse(row.snapshot)) : null;
+    return { platform: row.platform, id: row.id, title: snap?.title ?? null, state: snap?.state ?? null, url: snap?.url ?? null };
+  })]));
+  bb.rpc.register(rpcContract, { list, subscribe: input => mutate(input, true), unsubscribe: input => mutate(input, false), linearTeamKeys, linearIssue, threadItems });
 
   const usage = [
     `bb subscriptions (subscribe|unsubscribe) (${platforms}) <id> [id…] [--thread <id>] [--json]`,

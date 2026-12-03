@@ -254,6 +254,18 @@ it('uses public SDK imports only', async () => {
   expect(result.violations).toEqual([]); expect(result.privateDependencies).toEqual([]);
 });
 
+describe('thread items', () => {
+  it('lists what each requested thread follows, with its state once checked', async () => {
+    const h = host();
+    const issue: Snapshot = { title: 'Count-in drift', url: 'https://linear.app/sm/issue/SM-1827/x', state: 'In Progress', updatedAt: '2026-01-01', fields: {} };
+    resolveAll(issue);
+    await h.harness.behavior.callRpc('subscribe', { threadId: 't1', platform: 'linear', ids: ['SM-1827'] });
+    const items = () => h.harness.behavior.callRpc('threadItems', { keys: ['t1', 't2'] });
+    expect(await items()).toEqual({ t1: [{ platform: 'linear', id: 'SM-1827', title: null, state: null, url: null }], t2: [] });
+    await cycle(h, () => expect(db(h).prepare("SELECT snapshot FROM subscriptions WHERE id='SM-1827'").get()).toMatchObject({ snapshot: expect.any(String) }));
+    expect(await items()).toEqual({ t1: [{ platform: 'linear', id: 'SM-1827', title: 'Count-in drift', state: 'In Progress', url: issue.url }], t2: [] });
+  });
+});
 describe('hover cards', () => {
   const issue: Snapshot = { title: 'Count-in drift', url: 'https://linear.app/sm/issue/SM-1827/x', state: 'In Progress', updatedAt: '2026-01-01', fields: { labels: 'Bug' } };
   it('reuses a Linear lookup for two minutes, never caches failures, and reports whether the thread follows the issue', async () => {
