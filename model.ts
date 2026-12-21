@@ -3,6 +3,7 @@ export { platformSchema, type Platform } from './providers';
 export const snapshotSchema = z.object({
   title: z.string().max(1000), url: z.string().url(), state: z.string().max(200),
   updatedAt: z.string(), fields: z.record(z.string(), z.string().max(2000)),
+  latestComment: z.object({ author: z.string(), text: z.string(), url: z.string().url() }).optional(),
 });
 export type Snapshot = z.infer<typeof snapshotSchema>;
 export const subscriptionSchema = z.object({
@@ -17,7 +18,14 @@ export function describe(id: string, before: Snapshot, after: Snapshot): string 
   if (before.state !== after.state) changes.push(`${clean(before.state)} → ${clean(after.state)}`);
   if (before.title !== after.title) changes.push('title updated');
   for (const key of new Set([...Object.keys(before.fields), ...Object.keys(after.fields)])) {
-    if (before.fields[key] !== after.fields[key]) changes.push(`${clean(key)}: ${clean(before.fields[key] || 'none')} → ${clean(after.fields[key] || 'none')}`);
+    if (before.fields[key] === after.fields[key]) continue;
+    if (key === 'comments' && after.latestComment) {
+      const { author, text, url } = after.latestComment;
+      const excerpt = clean(text).trim();
+      changes.push(`[comment](${url}) by ${clean(author)}${excerpt ? `: ${excerpt}` : ''}`);
+    } else {
+      changes.push(`${clean(key)}: ${clean(before.fields[key] || 'none')} → ${clean(after.fields[key] || 'none')}`);
+    }
   }
   if (!changes.length) return null;
   return `[${clean(id)}](${after.url}): ${changes.slice(0, 5).join('; ')}${changes.length > 5 ? '; other fields updated' : ''}.`;
