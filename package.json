@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-subscriptions",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "type": "module",
   "engines": {
     "bb": ">=0.42",
@@ -8,7 +8,7 @@
   },
   "bb": {
     "name": "Subscriptions",
-    "description": "Follow GitHub PRs and Linear issues with per-thread subscriptions and concise update messages. Linear needs only a read-only API key.",
+    "description": "Follow GitHub issues, GitHub pull requests and Linear issues with per-thread subscriptions and concise update messages. Linear needs only a read-only API key.",
     "branding": {
       "icon": "./assets/icon.svg"
     },

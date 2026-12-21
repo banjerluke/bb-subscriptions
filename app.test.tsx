@@ -22,14 +22,17 @@ async function setup(initial: Subscription[], fail = false) {
   return { slot, unsubscribe };
 }
 const item = (platform: string, id: string, checkedAt: number | null = null): Subscription => ({ platform, id, snapshot: null, error: null, checkedAt });
-it('links pending PRs and checked issues to their external pages', async () => {
+it('links pending GitHub items and checked issues to their external pages', async () => {
   const issue = item('linear', 'ENG-1');
   issue.snapshot = { title: 'An issue', url: 'https://linear.app/acme/issue/ENG-1/an-issue', state: 'Todo', updatedAt: '', fields: {} };
-  const { slot, unsubscribe } = await setup([item('github', 'org/repo#42'), issue]);
-  const pr = screen.getByRole('link', { name: 'github org/repo#42' });
-  expect(pr.getAttribute('href')).toBe('https://github.com/org/repo/pull/42');
-  expect(pr.getAttribute('target')).toBe('_blank');
-  expect(pr.getAttribute('rel')).toBe('noopener noreferrer');
+  const githubIssue = item('github', 'org/repo#43');
+  githubIssue.snapshot = { title: 'A GitHub issue', url: 'https://github.com/org/repo/issues/43', state: 'open', updatedAt: '', fields: {} };
+  const { slot, unsubscribe } = await setup([item('github', 'org/repo#42'), githubIssue, issue]);
+  const pending = screen.getByRole('link', { name: 'github org/repo#42' });
+  expect(pending.getAttribute('href')).toBe('https://github.com/org/repo/issues/42');
+  expect(pending.getAttribute('target')).toBe('_blank');
+  expect(pending.getAttribute('rel')).toBe('noopener noreferrer');
+  expect(screen.getByRole('link', { name: 'github org/repo#43' }).getAttribute('href')).toBe(githubIssue.snapshot.url);
   expect(screen.getByRole('link', { name: 'linear ENG-1' }).getAttribute('href')).toBe(issue.snapshot.url);
   expect(unsubscribe).not.toHaveBeenCalled();
   slot.lifecycle.unmount();

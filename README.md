@@ -1,6 +1,6 @@
 # Subscriptions for bb
 
-A small bb plugin that follows GitHub PRs and Linear issues for a thread. GitHub is read through your existing authenticated `gh` CLI; Linear is read directly from its API with a **read-only** personal key. It stores the last observed state and sends a short thread message when something changes. An idle thread wakes; a busy thread gets a queued message.
+A small bb plugin that follows GitHub issues, GitHub pull requests and Linear issues for a thread. GitHub is read through your existing authenticated `gh` CLI. Linear is read directly from its API with a **read-only** personal key. The plugin stores the last observed state and sends a short thread message when something changes. An idle thread wakes and a busy thread gets a queued message.
 
 ```sh
 bb subscriptions subscribe github owner/repo#123 owner/repo#124
@@ -10,7 +10,7 @@ bb subscriptions unsub linear ENG-123 ENG-124
 bb subscriptions list --json
 ```
 
-`sub` / `unsub` are aliases. IDs can be separated by spaces or commas; PR and Linear issue URLs also work. Bulk commands accept up to 50 IDs for one platform and are validated before any subscription changes. Subscriptions are per thread, idempotent, and capped at 100 per thread. Outside a thread, pass `--thread <thread-id>`.
+`sub` / `unsub` are aliases. IDs can be separated by spaces or commas. Use `owner/repo#123` or a GitHub issue or pull request URL. GitHub resolves the item type from its number. Linear issue URLs also work. Bulk commands accept up to 50 IDs for one platform and are validated before any subscription changes. Subscriptions are per thread, idempotent, and capped at 100 per thread. Outside a thread, pass `--thread <thread-id>`.
 
 Agents can use the `thread_subscriptions` tool, with `action`, `platform`, and `ids`. This makes requests such as “subscribe linear ENG-123 ENG-124” work through the agent. The generated bb command help also exposes the CLI. The plugin adds no management panel: just a small “N following” count in the thread heading, with current states or errors on hover. The count is hidden when empty.
 
@@ -43,7 +43,7 @@ The key is stored as a plugin secret (a 0600 file under the plugin data director
 Optional settings:
 
 ```sh
-# Enables bare PR numbers outside a project thread, e.g. subscribe github 123 124.
+# Enables bare GitHub numbers outside a project thread, e.g. subscribe github 123 124.
 # In a project thread, this is inferred from its GitHub remote automatically.
 bb plugin config subscriptions set githubRepository owner/repo
 bb plugin config subscriptions set intervalSeconds 60
@@ -54,7 +54,8 @@ bb plugin config subscriptions set debounceSeconds 10
 ## Behavior
 
 - Checks due items every five seconds, with a default per-item interval of 60 seconds (configurable 30–3600). First successful read establishes a silent baseline. `list` shows pending/error until it succeeds.
-- GitHub: open/draft/closed/merged, commit, review decision, latest review, check rollup, assignees, labels and comments.
+- GitHub pull requests track open, draft, closed and merged states, commit, review decision, latest review, check rollup, assignees, labels and comments.
+- GitHub issues track open and closed states, title, labels and comments. A comment update includes the latest comment's author, a shortened excerpt and a link. Both issues and pull requests include comments from the authenticated GitHub account.
 - Linear: status, assignee, priority, labels and latest comment. A changed update timestamp without a specific field difference produces “updated”.
 - Example: `[Subscription update] [owner/repo#123](https://github.com/owner/repo/pull/123): open → merged; checks: pending → success.` Several items changing together become one bulleted message.
 - **One message per thread, never a stack.** A brand-new message is held for `debounceSeconds` so changes arriving together go out as one. If the thread is busy, bb queues the message and the plugin remembers it; any further change rewrites that same queued message straight away (no debounce) with the full diff since the agent last looked, so an idle agent always reads one current summary rather than several stale ones. Once the message is read (or removed from the queue), the next change starts a new one.

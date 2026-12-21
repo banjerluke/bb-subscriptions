@@ -26,6 +26,7 @@ afterEach(async () => { for (const h of hosts.splice(0)) await h.harness.lifecyc
 describe('IDs and summaries', () => {
   it('normalizes URLs, defaults and provider casing', () => {
     expect(canonical('github', 'https://github.com/O/R/pull/12/files')).toBe('o/r#12');
+    expect(canonical('github', 'https://github.com/O/R/issues/12#issuecomment-1')).toBe('o/r#12');
     expect(canonical('github', '12', 'O/R')).toBe('o/r#12');
     expect(canonical('linear', 'https://linear.app/acme/issue/eng-12/title')).toBe('ENG-12');
     expect(githubRepositoryFromRemote('git@github.com:Levercon/stage-1.git')).toBe('levercon/stage-1');
@@ -40,7 +41,7 @@ describe('IDs and summaries', () => {
     expect(transition('o/r#1', snapshot, { ...snapshot, updatedAt: '2026-02-02' })).toBeNull();
   });
 });
-it('infers a GitHub repository from the subscribing thread project for bare PR numbers', async () => {
+it('infers a GitHub repository from the subscribing thread project for bare numbers', async () => {
   const h = host();
   const result: any = await h.harness.behavior.callRpc('subscribe', { threadId: 't1', platform: 'github', ids: ['480', '#481'] });
   expect(result.ids).toEqual(['levercon/stage-1#480', 'levercon/stage-1#481']);
@@ -65,6 +66,33 @@ it('sets a silent baseline, wakes on changes, and does not repeat unchanged upda
   await cycle(h, () => expect(h.harness.inspection.sdk.callsTo('threads.send')).toHaveLength(1));
   await due(h); await cycle(h, () => expect(vi.mocked(fetchBatch)).toHaveBeenCalledTimes(3));
   expect(h.harness.inspection.sdk.callsTo('threads.send')).toHaveLength(1);
+});
+it('wakes on a GitHub issue comment, close and reopen', async () => {
+  const h = host();
+  const url = 'https://github.com/o/r/issues/1';
+  const issue: Snapshot = { ...snapshot, url, fields: { comments: '0', labels: '' } };
+  resolveAll(issue);
+  const subscribed = await h.harness.behavior.runCli(['sub', 'github', url, '--thread', 't1']);
+  expect(subscribed.exitCode).toBe(0);
+  await cycle(h, () => expect(h.harness.realtimeSignals.length).toBe(2));
+  expect(h.harness.inspection.sdk.callsTo('threads.send')).toHaveLength(0);
+
+  const excerpt = `Answer from the agent ${'x'.repeat(158)}`;
+  const commented: Snapshot = {
+    ...issue, fields: { ...issue.fields, comments: '1 (latest by agent at 2026-01-02)' },
+    latestComment: { author: 'agent', text: `Answer from the agent\n${'x'.repeat(170)}`, url: `${url}#issuecomment-1` },
+  };
+  resolveAll(commented); await due(h);
+  await cycle(h, () => expect(h.harness.inspection.sdk.callsTo('threads.send')).toHaveLength(1));
+  expect(sentText(h)).toBe(`[Subscription update] [o/r#1](${url}): [comment](${url}#issuecomment-1) by agent: ${excerpt}.`);
+
+  resolveAll({ ...commented, state: 'closed' }); await due(h);
+  await cycle(h, () => expect(h.harness.inspection.sdk.callsTo('threads.send')).toHaveLength(2));
+  expect(sentText(h, 1)).toBe(`[Subscription update] [o/r#1](${url}): open → closed.`);
+
+  resolveAll(commented); await due(h);
+  await cycle(h, () => expect(h.harness.inspection.sdk.callsTo('threads.send')).toHaveLength(3));
+  expect(sentText(h, 2)).toBe(`[Subscription update] [o/r#1](${url}): closed → open.`);
 });
 it('preserves baseline on delivery failure and retries without losing the change', async () => {
   const h = host(); resolveAll(snapshot);

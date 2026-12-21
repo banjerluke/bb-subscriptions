@@ -5,7 +5,7 @@ import type { rpcContract } from './server';
 import type { Subscription } from './model';
 function subscriptionUrl(item: Subscription): string | undefined {
   const url = item.snapshot?.url ?? (item.platform === 'github'
-    ? `https://github.com/${item.id.replace('#', '/pull/')}` : undefined);
+    ? `https://github.com/${item.id.replace('#', '/issues/')}` : undefined);
   return url && /^https?:\/\//i.test(url) ? url : undefined;
 }
 function SubscriptionCount({ threadId }: { threadId: string }) {
