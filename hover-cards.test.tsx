@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest';
-import { issuePattern, linearAppUrl, parseRepoMatchers, scanIssueRanges } from './hover-cards';
+import { issuePattern, linearAppUrl, opensLinearDesktopApp, parseRepoMatchers, scanIssueRanges } from './hover-cards';
 
 it('finds issue IDs for known teams in readable text only', () => {
   expect(issuePattern([])).toBeNull();
@@ -39,4 +39,13 @@ it('rewrites configured GitHub PR URLs to Linear review desktop URLs', () => {
   expect(linearAppUrl('https://github.com/acme/web/pull/12', repos)).toBe('linear://linear.app/review/acme/web/pull/12');
   expect(linearAppUrl('https://github.com/strummachine/other/pull/9', repos)).toBe('https://github.com/strummachine/other/pull/9');
   expect(linearAppUrl('https://github.com/strummachine/sm-app/issues/500', repos)).toBe('https://github.com/strummachine/sm-app/issues/500');
+});
+
+it('sends Linear links to the desktop app scheme only off Android and iOS', () => {
+  const mac = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/151.0 Electron/40.0', platform: 'MacIntel', maxTouchPoints: 0 };
+  expect(opensLinearDesktopApp(mac)).toBe(true);
+  expect(opensLinearDesktopApp({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/151.0', platform: 'Win32', maxTouchPoints: 10 })).toBe(true);
+  expect(opensLinearDesktopApp({ userAgent: 'Mozilla/5.0 (Linux; Android 12; Tab Ultra C Pro; wv) AppleWebKit/537.36 Chrome/140.0', platform: 'Linux armv8l', maxTouchPoints: 10 })).toBe(false);
+  expect(opensLinearDesktopApp({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15', platform: 'iPhone', maxTouchPoints: 5 })).toBe(false);
+  expect(opensLinearDesktopApp({ ...mac, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5 })).toBe(false);
 });

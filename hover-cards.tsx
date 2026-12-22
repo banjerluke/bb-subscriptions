@@ -45,6 +45,15 @@ function matchesRepo(owner: string, repo: string, matchers: readonly string[]): 
   return matchers.some(matcher => matcher === full || matcher === `${o}/*`);
 }
 
+/**
+ * Whether `linear://` links reach a Linear app here. Only the desktop app takes them; on Android and iOS
+ * (iPadOS reports itself as a Mac with touch) the plain https links open the Linear app through app links.
+ */
+export function opensLinearDesktopApp(nav: Pick<Navigator, 'userAgent' | 'platform' | 'maxTouchPoints'>): boolean {
+  if (/Android|iPhone|iPad|iPod/i.test(nav.userAgent)) return false;
+  return !(nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+}
+
 /** Rewrites Linear web URLs (and configured GitHub PR URLs) to the desktop app scheme so bb hands them straight to the Linear app. */
 export function linearAppUrl(url: string, reviewRepos: readonly string[] = []): string {
   try {
@@ -195,8 +204,13 @@ export function LinearHoverCards() {
   navigateRef.current = navigate;
   const settings = useSettings();
   const reviewRepos = useMemo(() => parseRepoMatchers(settings.values?.linearReviewRepos), [settings.values?.linearReviewRepos]);
+  const appLinks = useMemo(() => opensLinearDesktopApp(navigator), []);
+  const issueUrl = useCallback((url: string) => appLinks ? linearAppUrl(url) : url, [appLinks]);
+  const issueUrlRef = useRef(issueUrl);
+  issueUrlRef.current = issueUrl;
 
   useEffect(() => {
+    if (!appLinks) return;
     const onLinkClick = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || window.getSelection()?.isCollapsed === false) return;
       const target = event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
@@ -211,7 +225,7 @@ export function LinearHoverCards() {
     };
     document.addEventListener('click', onLinkClick, true);
     return () => document.removeEventListener('click', onLinkClick, true);
-  }, [reviewRepos]);
+  }, [reviewRepos, appLinks]);
 
   useEffect(() => {
     if (!pattern) return;
@@ -222,6 +236,7 @@ export function LinearHoverCards() {
     let closeTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingId: string | null = null;
     let pointed: Element | null = null;
+    let pointerType = 'mouse';
     /** The ID's text keeps its own cursor, so the element drawn over it shows the pointer while the mouse is on the ID. */
     const pointAt = (target: Element | null) => {
       if (pointed === target) return;
@@ -266,17 +281,25 @@ export function LinearHoverCards() {
     const onScroll = (event: Event) => { if (!(event.target instanceof Element && event.target.closest(`[${CARD_ATTRIBUTE}]`))) close(); };
     const onKey = (event: KeyboardEvent) => { setCommand(event.metaKey); if (event.key === 'Escape') close(); };
     const onBlur = () => { setCommand(false); close(); };
-    const onDown = (event: PointerEvent) => { if (!(event.target instanceof Element && event.target.closest(`[${CARD_ATTRIBUTE}]`))) close(); };
-    /** A click or Command-click on an ID opens the issue in place of whatever the text sits in; sidebar IDs need Command. */
+    const onDown = (event: PointerEvent) => {
+      pointerType = event.pointerType;
+      if (!(event.target instanceof Element && event.target.closest(`[${CARD_ATTRIBUTE}]`))) close();
+    };
+    /**
+     * A click or Command-click on an ID opens the issue in place of whatever the text sits in; sidebar IDs need Command.
+     * A finger or pen cannot hover, so its tap shows the card instead, and the card's title opens the issue.
+     */
     const onClick = (event: MouseEvent) => {
       if (event.button !== 0 || event.ctrlKey || event.shiftKey || event.altKey || window.getSelection()?.isCollapsed === false) return;
       const hit = hitTest(event.clientX, event.clientY, found.current, event.metaKey);
       if (!hit) return;
       event.preventDefault(); event.stopPropagation();
       close();
+      if (pointerType !== 'mouse') { setShown({ ...hit, request: lookup(hit) }); return; }
+      const open = (url: string) => navigateRef.current.openUrl(issueUrlRef.current(url));
       const url = known.current.get(keyOf(hit))?.snapshot?.url;
-      if (url) navigateRef.current.openUrl(linearAppUrl(url));
-      else void lookup(hit).then(result => { if (result.snapshot) navigateRef.current.openUrl(linearAppUrl(result.snapshot.url)); });
+      if (url) open(url);
+      else void lookup(hit).then(result => { if (result.snapshot) open(result.snapshot.url); });
     };
     document.addEventListener('pointermove', onMove, { passive: true });
     document.addEventListener('pointerdown', onDown, true);
@@ -300,7 +323,7 @@ export function LinearHoverCards() {
 
   if (!shown) return null;
   const key = keyOf(shown);
-  return <IssueCard key={key} hit={shown} request={shown.request} initial={known.current.get(key) ?? null} onResult={result => remember(key, result)} onHover={inside => { overCard.current = inside; }} onOpen={url => navigate.openUrl(linearAppUrl(url))} />;
+  return <IssueCard key={key} hit={shown} request={shown.request} initial={known.current.get(key) ?? null} onResult={result => remember(key, result)} onHover={inside => { overCard.current = inside; }} hrefFor={issueUrl} onOpen={url => navigate.openUrl(issueUrl(url))} />;
 }
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
@@ -313,10 +336,10 @@ function ago(iso: string, now = Date.now()) {
   return 'just now';
 }
 
-interface IssueCardProps { hit: Hit; request: Promise<IssueResult>; initial: IssueResult | null; onResult: (result: IssueResult) => void; onHover: (inside: boolean) => void; onOpen: (url: string) => void }
+interface IssueCardProps { hit: Hit; request: Promise<IssueResult>; initial: IssueResult | null; onResult: (result: IssueResult) => void; onHover: (inside: boolean) => void; hrefFor: (url: string) => string; onOpen: (url: string) => void }
 
 /** Shows the last known result at once, then whatever the lookup started on hover returns. */
-function IssueCard({ hit, request, initial, onResult, onHover, onOpen }: IssueCardProps) {
+function IssueCard({ hit, request, initial, onResult, onHover, hrefFor, onOpen }: IssueCardProps) {
   const rpc = useRpc<typeof rpcContract>();
   const card = useRef<HTMLDivElement>(null);
   const [result, setResult] = useState<IssueResult | null>(initial);
@@ -372,7 +395,7 @@ function IssueCard({ hit, request, initial, onResult, onHover, onOpen }: IssueCa
     {!result && <p className="mt-1 text-muted-foreground">Loading…</p>}
     {result?.error && <p role="alert" className="mt-1 text-destructive">{result.error}</p>}
     {snapshot && <>
-      <a href={linearAppUrl(snapshot.url)} onClick={event => { event.preventDefault(); onOpen(snapshot.url); }} className="mt-1 block text-sm font-medium text-foreground hover:underline">{snapshot.title}</a>
+      <a href={hrefFor(snapshot.url)} onClick={event => { event.preventDefault(); onOpen(snapshot.url); }} className="mt-1 block text-sm font-medium text-foreground hover:underline">{snapshot.title}</a>
       {labels.length > 0 && <ul aria-label="Labels" className="mt-2 flex flex-wrap gap-1">
         {labels.map(label => <li key={label} className="rounded border px-1.5 py-0.5 text-muted-foreground">{label}</li>)}
       </ul>}
