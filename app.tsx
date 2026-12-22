@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import * as Popover from '@radix-ui/react-popover';
-import { definePluginApp, useRealtime, useRealtimeConnectionState, useRpc, type PluginThreadHeaderActionProps } from '@get-bb/plugin-sdk/app';
+import { definePluginApp, useRealtime, useRealtimeConnectionState, useRpc } from '@get-bb/plugin-sdk/app';
 import type { rpcContract } from './server';
 import type { Subscription } from './model';
 import { LinearHoverCards } from './hover-cards';
+interface ThreadHeaderProps { threadId: string; projectId: string; isCompactViewport: boolean }
+/**
+ * bb still renders this slot but dropped it from the SDK types. Its replacement, a thread action with
+ * `placement: "header"`, draws a plain icon button, which can't show the chips or their popover.
+ */
+interface LegacyThreadHeaderSlot {
+  experimental_threadHeaderAction(registration: { id: string; title: string; component: ComponentType<ThreadHeaderProps> }): void;
+}
 function subscriptionUrl(item: Subscription): string | undefined {
   const url = item.snapshot?.url ?? (item.platform === 'github'
     ? `https://github.com/${item.id.replace('#', '/issues/')}` : undefined);
@@ -22,7 +30,7 @@ const chipLabel = (item: Subscription) => item.platform === 'github' && item.id.
 const chipTone = (item: Subscription) => item.platform === 'github' && item.snapshot ? PR_TONES[item.snapshot.state] ?? NEUTRAL_TONE : NEUTRAL_TONE;
 const chipTitle = (item: Subscription) => [item.snapshot ? `${item.id}: ${item.snapshot.title}` : item.id, item.error].filter(Boolean).join('\n');
 const ErrorMarker = () => <span aria-hidden="true" className="font-semibold text-warning-text">!</span>;
-function SubscriptionChips({ threadId, isCompactViewport }: PluginThreadHeaderActionProps) {
+function SubscriptionChips({ threadId, isCompactViewport }: ThreadHeaderProps) {
   const rpc = useRpc<typeof rpcContract>();
   const [items, setItems] = useState<Subscription[]>([]);
   const [open, setOpen] = useState(false);
@@ -109,6 +117,7 @@ function SubscriptionChips({ threadId, isCompactViewport }: PluginThreadHeaderAc
   </Popover.Root>;
 }
 export default definePluginApp(app => {
-  app.slots.experimental_threadHeaderAction({ id: 'subscriptions', title: 'Subscriptions', component: SubscriptionChips });
+  const slots = app.slots as typeof app.slots & LegacyThreadHeaderSlot;
+  slots.experimental_threadHeaderAction({ id: 'subscriptions', title: 'Subscriptions', component: SubscriptionChips });
   app.slots.experimental_appOverlay({ id: 'linear-hover-cards', component: LinearHoverCards });
 });
